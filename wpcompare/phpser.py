@@ -19,7 +19,7 @@ def _forms(old, new):
 
 def _plain(value, old, new):
     for o, n in _forms(old, new):
-        value = re.sub(re.escape(o) + r"(?![A-Za-z0-9.\-])", lambda _: n, value)
+        value = re.sub(re.escape(o) + r"(?![A-Za-z0-9\-]|\.[A-Za-z0-9\-])", lambda _: n, value)
     return value
 
 

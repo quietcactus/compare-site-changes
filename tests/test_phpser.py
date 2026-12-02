@@ -105,3 +105,14 @@ def test_prefix_collision():
 def test_reference_refused():
     v = 'a:2:{i:0;s:20:"https://example.test";i:1;R:2;}'
     assert replace_url(v, OLD, NEW) == (v, False)
+
+
+BS = chr(92)
+
+
+def test_sentence_end_url_replaced():
+    out, _ = replace_url("visit https://example.test. Then (https://example.test.) ok", OLD, NEW)
+    assert out == "visit https://s.example.test. Then (https://s.example.test.) ok"
+    esc = '{"u":"https:%s/%s/example.test."}' % (BS, BS)
+    out, _ = replace_url(esc, OLD, NEW)
+    assert out == esc.replace("example.test", "s.example.test")
