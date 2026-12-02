@@ -105,3 +105,9 @@ def test_term_taxonomy_count_ignored(tmp_path, rw):
         )
     with _mini(tmp_path, "s", "wp_", body(1)) as s, _mini(tmp_path, "l", "wp_", body(9)) as l:
         assert diff_table(s, l, "term_taxonomy", rw) == []
+
+
+def test_live_prefix_normalized_in_usermeta(dumps, rw):
+    rows = diff_table(*dumps, "usermeta", rw)
+    assert [(r.key, r.status) for r in rows] == [(("bob", "wp_capabilities", "0"), "live_only")]
+    assert rows[0].live["meta_key"] == "wp_capabilities"

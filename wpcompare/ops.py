@@ -21,13 +21,27 @@ class Op:
 
 
 class IdAllocator:
-    """Hands out ids above both dumps' max, plus the run-wide record of what was brought."""
+    """Hands out ids above both dumps' max and holds the run-wide id maps.
+
+    posts: live post ID -> staging ID for every post reserved or brought this run.
+    inserted: live post IDs whose rows have been planned for insert.
+    ids: (base, live id) -> staging id for users / terms / term_taxonomy rows inserted this run.
+    """
 
     def __init__(self, staging, live):
+        self.staging = staging
         self.dumps = (staging, live)
         self.last = {}
         self.posts = {}
-        self.terms = {}
+        self.inserted = set()
+        self.ids = {}
+
+    def reserve_posts(self, post_ids):
+        """Fix staging ids up front for every live post the run brings (not use-live posts)."""
+        for pid in post_ids:
+            if pid not in self.posts:
+                free = _one(self.staging, "posts", {"ID": pid}) is None
+                self.posts[pid] = pid if free else self.next("posts", "ID")
 
     def next(self, base, col):
         key = (base, col)
@@ -94,11 +108,13 @@ def _remap(value, id_map):
 
 
 def _on_staging(staging, live_row):
-    s = _one(staging, "posts", {"ID": live_row["ID"]})
+    s = _one(staging, "posts", {"ID": live_row["ID"]}) if live_row else None
     return s is not None and s["post_type"] == live_row["post_type"]
 
 
-def _author(staging, live, live_author):
+def _author(staging, live, alloc, live_author):
+    if ("users", live_author) in alloc.ids:
+        return alloc.ids[("users", live_author)], None
     user = _one(live, "users", {"ID": live_author})
     login = user["user_login"] if user else None
     if login:
@@ -137,15 +153,19 @@ def _term_ops(staging, live, live_pid, new_pid, rewrite, alloc, notes):
             notes.append("term_taxonomy_id %s missing on live, skipped" % rel["term_taxonomy_id"])
             continue
         key = (tt["taxonomy"], term["slug"])
-        tt_id = alloc.terms.get(key) or _staging_tt(staging, *key)
+        # a live term_taxonomy id stands for one (taxonomy, slug), so alloc.ids also covers rows plan_row_live inserted
+        tt_id = alloc.ids.get(("term_taxonomy", tt["term_taxonomy_id"])) or _staging_tt(staging, *key)
         if tt_id is None:
-            term_id = alloc.next("terms", "term_id")
+            term_id = alloc.ids.get(("terms", term["term_id"]))
+            if term_id is None:
+                term_id = alloc.next("terms", "term_id")
+                ops.append(Op("insert", "terms", {**rewrite(term), "term_id": term_id}))
+                alloc.ids[("terms", term["term_id"])] = term_id
             tt_id = alloc.next("term_taxonomy", "term_taxonomy_id")
-            ops.append(Op("insert", "terms", {**rewrite(term), "term_id": term_id}))
             tt_row = {**rewrite(tt), "term_taxonomy_id": tt_id, "term_id": term_id}
             tt_row.update({c: "0" for c in ("parent", "count") if c in tt_row})
             ops.append(Op("insert", "term_taxonomy", tt_row))
-            alloc.terms[key] = tt_id
+            alloc.ids[("term_taxonomy", tt["term_taxonomy_id"])] = tt_id
             notes.append("created term %s/%s (term_id %s)" % (key[0], key[1], term_id))
         ops.append(Op("insert", "term_relationships", {**rel, "object_id": new_pid, "term_taxonomy_id": tt_id}))
     return ops
@@ -155,6 +175,13 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
     main = _one(live, "posts", {"ID": post_id})
     if main is None:
         raise ValueError("post %s not on live" % post_id)
+    if post_id in alloc.inserted:
+        note = "%s %s: live ID %s already brought in this run, skipped" % (main["post_type"], main["post_title"], post_id)
+        return [], [note], {}
+    if keep_main:
+        if alloc.posts.get(post_id, post_id) != post_id:
+            raise ValueError("post %s was reserved for bringing, cannot use live" % post_id)
+        alloc.posts[post_id] = post_id
     notes = []
     brought = [main]
 
@@ -170,21 +197,18 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
             continue
         for t in ids:
             row = _one(live, "posts", {"ID": t})
-            known = t in alloc.posts or any(b["ID"] == t for b in brought)
+            known = t in alloc.inserted or any(b["ID"] == t for b in brought)
             if row and row["post_type"] == "attachment" and not known and not _on_staging(staging, row):
                 brought.append(row)
     metas = {p["ID"]: meta_of(p["ID"]) for p in brought}
 
-    id_map = {}
+    alloc.reserve_posts([p["ID"] for p in brought])
+    alloc.inserted.update(p["ID"] for p in brought)
+    id_map = {p["ID"]: alloc.posts[p["ID"]] for p in brought}
     for p in brought:
-        old = p["ID"]
-        if (keep_main and p is main) or _one(staging, "posts", {"ID": old}) is None:
-            id_map[old] = old
-        else:
-            id_map[old] = alloc.next("posts", "ID")
-            notes.append("%s %s: live ID %s -> staging ID %s" % (p["post_type"], p["post_title"], old, id_map[old]))
-    alloc.posts.update(id_map)
-    refs = dict(alloc.posts)
+        if id_map[p["ID"]] != p["ID"]:
+            notes.append("%s %s: live ID %s -> staging ID %s" % (p["post_type"], p["post_title"], p["ID"], id_map[p["ID"]]))
+    refs = alloc.posts
 
     ops = []
     for p in brought:
@@ -192,14 +216,14 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
         row = {**rewrite(p), "ID": new}
         label = "%s %s" % (p["post_type"], p["post_title"])
         if "post_author" in row:
-            row["post_author"], note = _author(staging, live, p["post_author"])
+            row["post_author"], note = _author(staging, live, alloc, p["post_author"])
             if note:
                 notes.append("%s: %s" % (label, note))
         parent = row.get("post_parent")
         if parent and parent != "0":
             if parent in refs:
                 row["post_parent"] = refs[parent]
-            elif _one(staging, "posts", {"ID": parent}) is None:
+            elif not _on_staging(staging, _one(live, "posts", {"ID": parent})):
                 row["post_parent"] = "0"
                 notes.append("%s: parent ID %s not on staging, set to 0" % (label, parent))
         ops.append(Op("insert", "posts", row))
@@ -214,14 +238,14 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
                     ids = []
                     notes.append("%s: %s is not a plain serialized id list, left unchanged" % (label, m["meta_key"]))
                 for t in ids:
-                    if t not in refs and _one(staging, "posts", {"ID": t}) is None:
+                    if t not in refs and not _on_staging(staging, _one(live, "posts", {"ID": t})):
                         notes.append("%s: %s references post ID %s, not on staging" % (label, m["meta_key"], t))
             if m["meta_key"] == "_wp_attached_file" and m["meta_value"]:
                 notes.append("upload required: wp-content/uploads/%s" % m["meta_value"])
             ops.append(Op("insert", "postmeta", mrow))
         ops += _term_ops(staging, live, old, new, rewrite, alloc, notes)
 
-    for old, new in id_map.items():
+    for old, new in refs.items():
         if old == new:
             continue
         pattern = re.compile(r"(?<![0-9])%s(?![0-9])" % old)
@@ -237,6 +261,8 @@ def plan_bring(staging, live, post_id, rewrite, alloc):
 
 
 def plan_use_live(staging, live, post_id, rewrite, alloc):
+    if not _on_staging(staging, _one(live, "posts", {"ID": post_id})):
+        raise ValueError("post %s is not the same post type on both sides, use plan_bring" % post_id)
     deletes = [Op("delete", "posts", {"ID": post_id})]
     for base, col in (("postmeta", "post_id"), ("term_relationships", "object_id")):
         if base in staging.tables:
@@ -268,6 +294,7 @@ def plan_row_live(diff, staging, live, alloc, id_map):
     table = staging.tables.get(base) or live.tables[base]
     pk = table.pk
     notes = []
+    known = {**alloc.ids, **id_map}
     if diff.status == "changed":
         where = {c: diff.staging[c] for c in pk} if pk else diff.staging
         keep = pk + (EXTRA_IGNORED.get(base, []) if base in NATURAL_KEYS else [])
@@ -279,7 +306,7 @@ def plan_row_live(diff, staging, live, alloc, id_map):
     row = dict(diff.live)
     if base in FOREIGN:
         col, owner = FOREIGN[base]
-        new, who = _staging_owner(staging, live, owner, row[col], id_map)
+        new, who = _staging_owner(staging, live, owner, row[col], known)
         if new is None:
             notes.append("%s %s: %s %s not on staging, skipped" % (base, diff.key, owner, who))
             return [], notes
@@ -289,10 +316,14 @@ def plan_row_live(diff, staging, live, alloc, id_map):
     if len(pk) == 1:
         # shortcut: other id columns (term_taxonomy.parent, plugin foreign keys) are copied as-is, map them if they matter
         old = row[pk[0]]
+        if (base, old) in known:
+            id_map[(base, old)] = known[(base, old)]
+            notes.append("%s %s: already inserted in this run, skipped" % (base, "/".join(map(str, diff.key))))
+            return [], notes
         new = old
         if base in staging.tables and _one(staging, base, {pk[0]: old}) is not None:
             new = alloc.next(base, pk[0])
             notes.append("%s %s: live ID %s -> staging ID %s" % (base, "/".join(map(str, diff.key)), old, new))
         row[pk[0]] = new
-        id_map[(base, old)] = new
+        id_map[(base, old)] = alloc.ids[(base, old)] = new
     return [Op("insert", base, row)], notes

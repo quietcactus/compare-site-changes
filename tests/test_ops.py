@@ -1,3 +1,5 @@
+import pytest
+
 from wpcompare.dbdiff import diff_table
 from wpcompare.ops import IdAllocator, plan_bring, plan_row_live, plan_use_live
 
@@ -131,7 +133,7 @@ def test_row_live_only_user_then_usermeta_maps_via_id_map(dumps, rw):
     meta = next(r for r in diff_table(staging, live, "usermeta", rw) if r.key[0] == "bob")
     ops, notes = plan_row_live(meta, staging, live, alloc, id_map)
     assert [(o.kind, o.table, o.row) for o in ops] == [
-        ("insert", "usermeta", {"user_id": "3", "meta_key": "wpx_capabilities", "meta_value": 'a:1:{s:10:"subscriber";b:1;}'}),
+        ("insert", "usermeta", {"user_id": "3", "meta_key": "wp_capabilities", "meta_value": 'a:1:{s:10:"subscriber";b:1;}'}),
     ]
 
 
@@ -150,3 +152,71 @@ def test_row_live_only_plugin_row_keeps_free_pk(dumps, rw):
     ops, notes = plan_row_live(d, staging, live, IdAllocator(staging, live), id_map)
     assert [(o.kind, o.row["id"]) for o in ops] == [("insert", "5")]
     assert notes == []
+
+
+def test_shared_attachment_inserted_once(dumps, rw):
+    alloc = IdAllocator(*dumps)
+    plan_bring(*dumps, "20", rw, alloc)
+    ops, notes, idmap = plan_bring(*dumps, "21", rw, alloc)
+    assert ops == [] and idmap == {}
+    assert any("21" in n and "already" in n for n in notes)
+
+
+def test_use_live_refuses_type_collision(dumps, rw):
+    with pytest.raises(ValueError):
+        plan_use_live(*dumps, "30", rw, IdAllocator(*dumps))
+
+
+def _term_diffs(staging, live, rw):
+    return [next(r for r in diff_table(staging, live, base, rw) if r.key == ("services", "category"))
+            for base in ("terms", "term_taxonomy")]
+
+
+def test_row_live_term_then_bring_reuses_term(dumps, rw):
+    alloc, id_map = IdAllocator(*dumps), {}
+    tt_id = None
+    for d in _term_diffs(*dumps, rw):
+        ops, _ = plan_row_live(d, *dumps, alloc, id_map)
+        if d.table == "term_taxonomy":
+            tt_id = ops[0].row["term_taxonomy_id"]
+            assert ops[0].row["term_id"] == id_map[("terms", "6")]
+    ops, notes, _ = plan_bring(*dumps, "20", rw, alloc)
+    assert _inserts(ops, "terms") == [] and _inserts(ops, "term_taxonomy") == []
+    assert _inserts(ops, "term_relationships") == [{"object_id": "20", "term_taxonomy_id": tt_id}]
+
+
+def test_bring_then_row_live_term_skipped(dumps, rw):
+    alloc, id_map = IdAllocator(*dumps), {}
+    plan_bring(*dumps, "20", rw, alloc)
+    for d in _term_diffs(*dumps, rw):
+        ops, notes = plan_row_live(d, *dumps, alloc, id_map)
+        assert ops == [] and any("already" in n for n in notes)
+
+
+def test_reference_remapped_regardless_of_order(dumps, rw):
+    staging, live = dumps
+    live.conn.execute("UPDATE postmeta SET meta_value = '30' WHERE post_id = '20' AND meta_key = 'hero_link'")
+    alloc = IdAllocator(staging, live)
+    alloc.reserve_posts(["20", "30"])
+    first, _, _ = plan_bring(staging, live, "20", rw, alloc)
+    second, _, idmap = plan_bring(staging, live, "30", rw, alloc)
+    meta = {m["meta_key"]: m["meta_value"] for m in _inserts(first, "postmeta") if m["post_id"] == "20"}
+    assert idmap == {"30": "41"} and meta["hero_link"] == "41"
+    assert [p["ID"] for p in _inserts(first + second, "posts")] == ["20", "21", "41"]
+
+
+def test_reference_to_collision_not_brought_is_noted(dumps, rw):
+    staging, live = dumps
+    live.conn.execute("UPDATE postmeta SET meta_value = '30' WHERE post_id = '20' AND meta_key = 'hero_link'")
+    ops, notes, _ = plan_bring(staging, live, "20", rw, IdAllocator(staging, live))
+    assert any("hero_link" in n and "30" in n for n in notes)
+
+
+def test_author_mapped_through_inserted_user(dumps, rw):
+    staging, live = dumps
+    alloc = IdAllocator(staging, live)
+    bob = next(r for r in diff_table(staging, live, "users", rw) if r.key == ("bob",))
+    plan_row_live(bob, staging, live, alloc, {})
+    ops, notes, _ = plan_bring(staging, live, "20", rw, alloc)
+    assert _inserts(ops, "posts")[0]["post_author"] == "2"
+    assert not any("bob" in n for n in notes)

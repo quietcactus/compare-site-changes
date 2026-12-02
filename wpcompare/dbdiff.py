@@ -10,6 +10,7 @@ NATURAL_KEYS = {
     "term_taxonomy": ["@slug", "taxonomy"],
     "users": ["user_login"],
 }
+PREFIXED_KEYS = {"usermeta": "meta_key", "options": "option_name"}
 POST_TABLES = {"posts", "postmeta", "term_relationships"}
 NOISE_TABLES = [
     "actionscheduler_*", "wfls*", "wf*", "yoast_indexable*", "yoast_seo_links",
@@ -106,6 +107,16 @@ def _ignored_cols(table, base):
     return cols
 
 
+def _unprefix(staging, live, base, row):
+    """Rename a live <prefix>key (e.g. wpx_capabilities) to the staging prefix so both sides key alike."""
+    col = PREFIXED_KEYS.get(base)
+    value = row.get(col) if col else None
+    if value and live.prefix and staging.prefix != live.prefix and value.startswith(live.prefix):
+        # shortcut: plugin keys that merely start with the live prefix are renamed too, add an allowlist if that bites
+        row = {**row, col: staging.prefix + value[len(live.prefix):]}
+    return row
+
+
 def diff_table(staging, live, base, rewrite):
     # shortcut: columns referencing other auto-increment ids (e.g. term_taxonomy.parent) are compared as-is
     ref = staging.tables.get(base) or live.tables[base]
@@ -113,7 +124,7 @@ def diff_table(staging, live, base, rewrite):
     noise_table = _matches(base, NOISE_TABLES)
 
     s_rows = list(staging.rows(base)) if base in staging.tables else []
-    l_rows = [rewrite(r) for r in live.rows(base)] if base in live.tables else []
+    l_rows = [_unprefix(staging, live, base, rewrite(r)) for r in live.rows(base)] if base in live.tables else []
     s_keyed = _keyed(staging, base, s_rows) if s_rows else []
     l_keyed = _keyed(live, base, l_rows) if l_rows else []
     l_map = {}
