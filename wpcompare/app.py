@@ -87,7 +87,8 @@ def _report_notes(report_path):
 
 
 def _clean_inputs(data):
-    inputs = {k: (str(data.get(k) or "").strip() or None) for k in PATH_KEYS + ("staging_url", "live_url")}
+    keys = PATH_KEYS + ("staging_url", "live_url", "staging_prefix", "live_prefix")
+    inputs = {k: (str(data.get(k) or "").strip() or None) for k in keys}
     for key in ("staging_theme", "live_theme"):
         if inputs[key] and not os.path.isdir(inputs[key]):
             raise ValueError("%s is not a folder: %s" % (key.replace("_", " "), inputs[key]))

@@ -47,7 +47,7 @@ class Session:
         self.staging = self.live = self.rewrite = None
 
     def compare(self, *, workdir, staging_theme=None, live_theme=None, staging_sql=None, live_sql=None,
-                staging_url=None, live_url=None):
+                staging_url=None, live_url=None, staging_prefix=None, live_prefix=None):
         if (staging_theme is None) != (live_theme is None) or (staging_sql is None) != (live_sql is None):
             raise ValueError("give both the staging and the live side of a pair")
         if staging_theme is None and staging_sql is None:
@@ -55,18 +55,20 @@ class Session:
         self.close()
         self._reset()
         try:
-            self._compare(workdir, staging_theme, live_theme, staging_sql, live_sql, staging_url, live_url)
+            self._compare(workdir, staging_theme, live_theme, staging_sql, live_sql, staging_url, live_url,
+                          staging_prefix, live_prefix)
         except BaseException:
             self.close()
             self._reset()
             raise
         self.compared = True
 
-    def _compare(self, workdir, staging_theme, live_theme, staging_sql, live_sql, staging_url, live_url):
+    def _compare(self, workdir, staging_theme, live_theme, staging_sql, live_sql, staging_url, live_url,
+                 staging_prefix, live_prefix):
         if staging_sql is not None:
             os.makedirs(workdir, exist_ok=True)
-            self.staging = Dump.load(staging_sql, os.path.join(workdir, "staging.sqlite"))
-            self.live = Dump.load(live_sql, os.path.join(workdir, "live.sqlite"))
+            self.staging = Dump.load(staging_sql, os.path.join(workdir, "staging.sqlite"), staging_prefix)
+            self.live = Dump.load(live_sql, os.path.join(workdir, "live.sqlite"), live_prefix)
             staging_url = (staging_url or self.staging.siteurl or "").rstrip("/")
             live_url = (live_url or self.live.siteurl or "").rstrip("/")
             if not staging_url or not live_url:
@@ -81,6 +83,7 @@ class Session:
             "staging_theme": staging_theme and str(staging_theme), "live_theme": live_theme and str(live_theme),
             "staging_sql": staging_sql and str(staging_sql), "live_sql": live_sql and str(live_sql),
             "staging_url": staging_url, "live_url": live_url,
+            "staging_prefix": staging_prefix, "live_prefix": live_prefix,
         }
         self.selections = self._defaults()
 

@@ -26,19 +26,20 @@ class Dump:
         self.siteurl = siteurl
 
     @classmethod
-    def load(cls, sql_path, db_path):
+    def load(cls, sql_path, db_path, prefix=None):
+        """prefix overrides the detected table prefix when given."""
         sql_path = str(sql_path)
         if os.path.exists(db_path):
             os.remove(db_path)
         conn = sqlite3.connect(db_path)
         try:
-            return cls._load(sql_path, conn)
+            return cls._load(sql_path, conn, prefix)
         except BaseException:
             conn.close()
             raise
 
     @classmethod
-    def _load(cls, sql_path, conn):
+    def _load(cls, sql_path, conn, prefix=None):
         conn.row_factory = sqlite3.Row
         tables = {}
         pending = {}
@@ -65,7 +66,7 @@ class Dump:
         for name in list(pending):
             flush(name)
 
-        candidates = [
+        candidates = [] if prefix is not None else [
             name[: -len("options")]
             for name, t in tables.items()
             if name.endswith("options") and "option_name" in t.columns
@@ -74,11 +75,13 @@ class Dump:
             p for p in candidates
             if conn.execute("SELECT 1 FROM %s WHERE option_name = 'siteurl'" % _q(p + "options")).fetchone()
         ]
-        prefix = min(with_siteurl or candidates, key=len, default="")
+        if prefix is None:
+            prefix = min(with_siteurl or candidates, key=len, default="")
         by_base = {}
         for name, t in tables.items():
             base = name[len(prefix):] if name.startswith(prefix) else name
-            conn.execute("ALTER TABLE %s RENAME TO %s" % (_q(name), _q(base)))
+            if base != name:
+                conn.execute("ALTER TABLE %s RENAME TO %s" % (_q(name), _q(base)))
             if t.pk:
                 conn.execute("CREATE INDEX %s ON %s (%s)" % (_q("pk_" + base), _q(base), ", ".join(_q(c) for c in t.pk)))
             by_base[base] = t

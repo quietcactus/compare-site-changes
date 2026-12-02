@@ -1,7 +1,9 @@
 "use strict";
 
 const TOKEN = document.querySelector('meta[name="wpc-token"]').content;
-const INPUTS = ["staging_theme", "live_theme", "staging_sql", "live_sql", "staging_url", "live_url"];
+const INPUTS = [
+  "staging_theme", "live_theme", "staging_sql", "live_sql", "staging_url", "live_url", "staging_prefix", "live_prefix"
+];
 const SECTIONS = [["fields", "Fields"], ["meta", "Custom fields"], ["terms", "Terms"]];
 const state = {
   tab: "posts",

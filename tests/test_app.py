@@ -42,6 +42,13 @@ def test_compare_then_output_flow(client, tmp_path):
     assert isinstance(r.json["notes"], int)
 
 
+def test_compare_passes_prefix_override(client, app):
+    r = client.post("/api/compare", json={**FIXTURE_PATHS, "staging_prefix": " wp_ ", "live_prefix": "wpx_"})
+    assert r.status_code == 200
+    assert r.json["inputs"]["staging_prefix"] == "wp_" and r.json["inputs"]["live_prefix"] == "wpx_"
+    assert app.config["WPC_SESSION"].live.prefix == "wpx_"
+
+
 def test_reopen_restores_choices(client, tmp_path):
     client.post("/api/compare", json=FIXTURE_PATHS)
     assert client.post("/api/select", json={"key": "post:20:page", "choice": "live"}).status_code == 200
