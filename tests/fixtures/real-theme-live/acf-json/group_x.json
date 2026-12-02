@@ -1,0 +1,46 @@
+{
+  "key": "group_x",
+  "title": "Post extras",
+  "fields": [
+    {
+      "key": "field_rel",
+      "label": "Related post",
+      "name": "related_post",
+      "type": "post_object"
+    },
+    {
+      "key": "field_links",
+      "label": "Links",
+      "name": "links",
+      "type": "repeater",
+      "sub_fields": [
+        {
+          "key": "field_links_page",
+          "label": "Link page",
+          "name": "page",
+          "type": "page_link"
+        }
+      ]
+    },
+    {
+      "key": "field_blocks",
+      "label": "Blocks",
+      "name": "blocks",
+      "type": "flexible_content",
+      "layouts": {
+        "layout_hero": {
+          "key": "layout_hero",
+          "name": "hero",
+          "sub_fields": [
+            {
+              "key": "field_hero_image",
+              "label": "Hero image",
+              "name": "image",
+              "type": "image"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
