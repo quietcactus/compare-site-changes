@@ -1,0 +1,200 @@
+import hashlib
+from dataclasses import dataclass
+from itertools import groupby
+
+import phpserialize
+
+COMPARED_FIELDS = ["post_title", "post_content", "post_excerpt", "post_status", "post_name", "post_parent", "menu_order"]
+MODIFIED_FIELDS = ["post_modified", "post_modified_gmt"]
+IGNORED_META = ("_edit_lock", "_edit_last")
+
+
+@dataclass
+class PostSummary:
+    id: str
+    post_type: str
+    title: str
+    status: str
+    state: str
+    noise: bool
+
+
+def _posts(dump, rewrite=None):
+    out = {}
+    if "posts" in dump.tables:
+        for r in dump.rows("posts"):
+            out[r["ID"]] = rewrite(r) if rewrite else r
+    return out
+
+
+def _meta_items(rows, rewrite=None):
+    """Yield ((meta_key, occurrence), value) for non-ignored meta rows of one post, in order."""
+    seen = {}
+    for r in rows:
+        key = r["meta_key"]
+        if key in IGNORED_META:
+            continue
+        value = rewrite({"v": r["meta_value"]})["v"] if rewrite else r["meta_value"]
+        n = seen.get(key, 0)
+        seen[key] = n + 1
+        yield (key, n), value
+
+
+def _meta_signatures(dump, rewrite=None):
+    """post_id -> digest of its comparable meta, streamed once over postmeta."""
+    sigs = {}
+    if "postmeta" not in dump.tables:
+        return sigs
+    cur = dump.conn.execute("SELECT post_id, meta_key, meta_value FROM postmeta ORDER BY post_id, _ord")
+    for post_id, rows in groupby(cur, key=lambda r: r["post_id"]):
+        h = hashlib.md5()
+        empty = True
+        for item in _meta_items(rows, rewrite):
+            h.update(repr(item).encode("utf-8", "surrogatepass"))
+            empty = False
+        if not empty:
+            sigs[post_id] = h.digest()
+    return sigs
+
+
+def _term_sql(dump):
+    return (
+        "SELECT tr.object_id AS object_id, tt.taxonomy AS taxonomy, t.slug AS slug "
+        "FROM term_relationships tr "
+        "JOIN term_taxonomy tt ON tt.term_taxonomy_id = tr.term_taxonomy_id "
+        "JOIN terms t ON t.term_id = tt.term_id"
+    )
+
+
+def _has_term_tables(dump):
+    return all(t in dump.tables for t in ("term_relationships", "term_taxonomy", "terms"))
+
+
+def _term_sets(dump):
+    out = {}
+    if _has_term_tables(dump):
+        for r in dump.conn.execute(_term_sql(dump)):
+            out.setdefault(r["object_id"], set()).add((r["taxonomy"], r["slug"]))
+    return out
+
+
+def _post_terms(dump, post_id):
+    """taxonomy -> comma-joined sorted slugs for one post."""
+    if not _has_term_tables(dump):
+        return {}
+    by_tax = {}
+    for r in dump.conn.execute(_term_sql(dump) + " WHERE tr.object_id = ?", (post_id,)):
+        by_tax.setdefault(r["taxonomy"], []).append(r["slug"])
+    return {k: ",".join(sorted(v)) for k, v in by_tax.items()}
+
+
+def _post_meta(dump, post_id, rewrite=None):
+    if "postmeta" not in dump.tables:
+        return {}
+    return dict(_meta_items(dump.find("postmeta", {"post_id": post_id}), rewrite))
+
+
+def _summary(row, state, noise=False):
+    return PostSummary(row["ID"], row["post_type"], row["post_title"], row["post_status"], state, noise or row["post_type"] == "revision")
+
+
+def list_posts(staging, live, rewrite):
+    s_posts = _posts(staging)
+    l_posts = _posts(live, rewrite)
+    s_meta = _meta_signatures(staging)
+    l_meta = _meta_signatures(live, rewrite)
+    s_terms = _term_sets(staging)
+    l_terms = _term_sets(live)
+
+    out = []
+    for pid in sorted(set(s_posts) | set(l_posts), key=lambda x: (int(x) if x.isdigit() else 0, x)):
+        s, l = s_posts.get(pid), l_posts.get(pid)
+        if s and l and s["post_type"] != l["post_type"]:
+            out.append(_summary(s, "collision"))
+            out.append(_summary(l, "collision"))
+        elif s and not l:
+            out.append(_summary(s, "staging_only"))
+        elif l and not s:
+            out.append(_summary(l, "live_only"))
+        else:
+            changed = (
+                any(s.get(c) != l.get(c) for c in COMPARED_FIELDS)
+                or s_meta.get(pid) != l_meta.get(pid)
+                or s_terms.get(pid, set()) != l_terms.get(pid, set())
+            )
+            if changed:
+                out.append(_summary(s, "changed"))
+            elif any(s.get(c) != l.get(c) for c in MODIFIED_FIELDS):
+                out.append(_summary(s, "changed", noise=True))
+    return out
+
+
+def _acf_field_post(dump, post_id, meta_key):
+    if "postmeta" not in dump.tables or "posts" not in dump.tables:
+        return None
+    ref = dump.find("postmeta", {"post_id": post_id, "meta_key": "_" + meta_key})
+    if not ref:
+        return None
+    found = dump.find("posts", {"post_name": ref[0]["meta_value"], "post_type": "acf-field"})
+    return found[0] if found else None
+
+
+def acf_label(dump, post_id, meta_key):
+    field = _acf_field_post(dump, post_id, meta_key)
+    return "%s (%s)" % (field["post_title"], meta_key) if field else meta_key
+
+
+def acf_field_type(dump, post_id, meta_key):
+    field = _acf_field_post(dump, post_id, meta_key)
+    if not field:
+        return None
+    try:
+        data = phpserialize.loads((field["post_content"] or "").encode("utf-8"), decode_strings=True)
+        return data["type"]
+    except Exception:
+        return None
+
+
+def _diff(label, s, l, out):
+    if s != l:
+        out.append({"label": label, "staging": s, "live": l})
+
+
+def post_detail(staging, live, post_id, side_type, rewrite):
+    s = _posts_one(staging, post_id)
+    l = _posts_one(live, post_id, rewrite)
+    if s and l and s["post_type"] != l["post_type"]:
+        if s["post_type"] == side_type:
+            l = None
+        else:
+            s = None
+
+    fields = []
+    for c in COMPARED_FIELDS:
+        _diff(c, s.get(c) if s else None, l.get(c) if l else None, fields)
+
+    s_meta = _post_meta(staging, post_id) if s else {}
+    l_meta = _post_meta(live, post_id, rewrite) if l else {}
+    meta = []
+    for key in list(s_meta) + [k for k in l_meta if k not in s_meta]:
+        sv, lv = s_meta.get(key), l_meta.get(key)
+        if sv == lv:
+            continue
+        label = acf_label(live if key not in s_meta else staging, post_id, key[0])
+        _diff(label + (" #%d" % key[1] if key[1] else ""), sv, lv, meta)
+
+    s_terms = _post_terms(staging, post_id) if s else {}
+    l_terms = _post_terms(live, post_id) if l else {}
+    terms = []
+    for tax in sorted(set(s_terms) | set(l_terms)):
+        _diff(tax, s_terms.get(tax), l_terms.get(tax), terms)
+    return {"fields": fields, "meta": meta, "terms": terms}
+
+
+def _posts_one(dump, post_id, rewrite=None):
+    if "posts" not in dump.tables:
+        return None
+    rows = dump.find("posts", {"ID": post_id})
+    if not rows:
+        return None
+    return rewrite(rows[0]) if rewrite else rows[0]
