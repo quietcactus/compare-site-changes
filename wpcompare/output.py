@@ -5,7 +5,7 @@ from pathlib import Path
 
 from wpcompare.files import inside, write_theme
 from wpcompare.session import REWRITE_SKIPPED
-from wpcompare.sqldump import sql_literal
+from wpcompare.sqldump import _CREATE, sql_literal
 
 UPLOAD = "upload required: "
 ENCODING = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""}
@@ -35,6 +35,17 @@ def render_op(op, staging):
     raise ValueError("unknown op kind %r" % op.kind)
 
 
+def render_create(base, session):
+    """The live CREATE TABLE renamed to the staging prefix, as CREATE TABLE IF NOT EXISTS."""
+    name = "CREATE TABLE IF NOT EXISTS " + _q(session.staging.full_name(base))
+    return _CREATE.sub(lambda m: name, session.live.tables[base].create_sql, count=1) + ";"
+
+
+def new_tables(session, ops):
+    """Tables that get inserts but do not exist in the staging dump, in first-insert order."""
+    return list(dict.fromkeys(o.table for o in ops if o.kind == "insert" and o.table not in session.staging.tables))
+
+
 def _check_out_dir(session, out):
     inputs = session.inputs
     for key in ("staging_theme", "live_theme"):
@@ -53,8 +64,15 @@ def _write_sql(session, path, ops):
         f.seek(max(os.path.getsize(path) - 1, 0))
         last = f.read(1)
     lines = [] if last in (b"", b"\n") else [""]
-    lines += ["-- wp-site-compare changes", "SET FOREIGN_KEY_CHECKS=0;", "START TRANSACTION;"]
-    lines += [render_op(op, session.staging) for op in ops]
+    # the dump's footer restores the client charset and time zone, so set them again for the block
+    lines += ["-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;", "SET TIME_ZONE='+00:00';",
+              "SET FOREIGN_KEY_CHECKS=0;", "START TRANSACTION;"]
+    pending = set(new_tables(session, ops))
+    for op in ops:
+        if op.kind == "insert" and op.table in pending:
+            pending.discard(op.table)
+            lines.append(render_create(op.table, session))
+        lines.append(render_op(op, session.staging))
     lines += ["COMMIT;", "SET FOREIGN_KEY_CHECKS=1;", ""]
     with open(path, "a", **ENCODING) as f:
         f.write("\n".join(lines))
@@ -102,11 +120,16 @@ def _report(session, ops, notes):
 
 
 def write_output(session, out_dir):
+    if not session.compared:
+        raise ValueError("no completed compare in this session")
     if session.undecided():
         raise UndecidedError(session.undecided())
     out = Path(out_dir)
     _check_out_dir(session, out)
     ops, notes = session.build_ops()
+    if session.staging is not None:
+        notes += ["table %s created from the live definition (not in the staging dump)"
+                  % session.staging.full_name(t) for t in new_tables(session, ops)]
     out.mkdir(parents=True, exist_ok=True)
     paths = {}
     if session.staging is not None:

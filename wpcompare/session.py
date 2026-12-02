@@ -31,6 +31,7 @@ class Session:
         self._reset()
 
     def _reset(self):
+        self.compared = False
         self.inputs = {}
         self.posts = []
         self.table_diffs = {}
@@ -51,18 +52,22 @@ class Session:
             raise ValueError("nothing to compare: give a theme pair, a database pair or both")
         self.close()
         self._reset()
+        try:
+            self._compare(workdir, staging_theme, live_theme, staging_sql, live_sql, staging_url, live_url)
+        except BaseException:
+            self.close()
+            self._reset()
+            raise
+        self.compared = True
+
+    def _compare(self, workdir, staging_theme, live_theme, staging_sql, live_sql, staging_url, live_url):
         if staging_sql is not None:
             os.makedirs(workdir, exist_ok=True)
             self.staging = Dump.load(staging_sql, os.path.join(workdir, "staging.sqlite"))
-            try:
-                self.live = Dump.load(live_sql, os.path.join(workdir, "live.sqlite"))
-            except BaseException:
-                self.close()
-                raise
+            self.live = Dump.load(live_sql, os.path.join(workdir, "live.sqlite"))
             staging_url = (staging_url or self.staging.siteurl or "").rstrip("/")
             live_url = (live_url or self.live.siteurl or "").rstrip("/")
             if not staging_url or not live_url:
-                self.close()
                 raise ValueError("site URL not found in the dump, enter it by hand")
             self.rewrite = make_rewriter(live_url, staging_url)
             self.posts = list_posts(self.staging, self.live, self.rewrite)

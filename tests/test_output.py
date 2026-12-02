@@ -6,6 +6,7 @@ import pytest
 from tests.conftest import FIX
 from wpcompare.ops import Op
 from wpcompare.output import UndecidedError, render_op, write_output
+import wpcompare.session
 from wpcompare.session import Session
 
 STAGING_SQL = FIX / "staging.sql"
@@ -62,7 +63,10 @@ def test_output_written(session, tmp_path):
     assert (tmp_path / "theme" / "template-new.php").exists()
     assert "Staging Draft" in STAGING_SQL.read_text(encoding="utf-8")
     block = sql[len(STAGING_SQL.read_text(encoding="utf-8")):]
-    assert block.splitlines()[:3] == ["-- wp-site-compare changes", "SET FOREIGN_KEY_CHECKS=0;", "START TRANSACTION;"]
+    assert block.splitlines()[:5] == [
+        "-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;", "SET TIME_ZONE='+00:00';",
+        "SET FOREIGN_KEY_CHECKS=0;", "START TRANSACTION;",
+    ]
     assert block.endswith("COMMIT;\nSET FOREIGN_KEY_CHECKS=1;\n")
     data = json.loads(Path(paths["selections"]).read_text(encoding="utf-8"))
     assert data["selections"]["post:20:page"] == "live"
@@ -134,3 +138,48 @@ def test_block_starts_on_new_line(tmp_path):
         assert out.startswith(sql.read_bytes() + b"\n-- wp-site-compare changes\n")
     finally:
         s.close()
+
+
+def test_live_only_table_created(tmp_path):
+    live = tmp_path / "in" / "live.sql"
+    live.parent.mkdir()
+    extra = [
+        "CREATE TABLE `wpx_cf_log` (",
+        "  `id` bigint(20) NOT NULL,",
+        "  `msg` text,",
+        "  PRIMARY KEY (`id`)",
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+        "INSERT INTO `wpx_cf_log` VALUES (1,'café');",
+        "",
+    ]
+    live.write_bytes((FIX / "live.sql").read_bytes() + "\n".join(extra).encode("utf-8"))
+    s = Session()
+    s.compare(workdir=str(tmp_path / "work"), staging_sql=str(STAGING_SQL), live_sql=str(live))
+    try:
+        assert s.selections['row:cf_log:["1"]'] == "live"
+        _decide_all(s, "staging")
+        paths = write_output(s, str(tmp_path / "out"))
+        block = Path(paths["sql"]).read_text(encoding="utf-8").split("START TRANSACTION;")[1]
+        create = block.index("CREATE TABLE IF NOT EXISTS `wp_cf_log` (\n  `id` bigint(20) NOT NULL,")
+        assert create < block.index("INSERT INTO `wp_cf_log` (`id`, `msg`) VALUES ('1', 'café');")
+        assert block.count("CREATE TABLE") == 1 and "wpx_" not in block
+        assert "table wp_cf_log created from the live definition" in Path(paths["report"]).read_text(encoding="utf-8")
+    finally:
+        s.close()
+
+
+def test_failed_compare_leaves_clean_session(tmp_path, monkeypatch):
+    def boom(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(wpcompare.session, "diff_all", boom)
+    s = Session()
+    with pytest.raises(RuntimeError):
+        s.compare(workdir=str(tmp_path / "work"), staging_sql=str(STAGING_SQL), live_sql=str(FIX / "live.sql"),
+                  staging_theme=str(FIX / "theme-staging"), live_theme=str(FIX / "theme-live"))
+    assert s.staging is None and s.live is None and not s.compared
+    assert s.posts == [] and s.selections == {} and s.inputs == {}
+    (tmp_path / "work" / "staging.sqlite").unlink()
+    with pytest.raises(ValueError):
+        write_output(s, str(tmp_path / "out"))
+    assert not (tmp_path / "out").exists()
