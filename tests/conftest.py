@@ -20,3 +20,17 @@ def dumps(tmp_path):
 @pytest.fixture
 def rw():
     return make_rewriter("https://example.test", "https://staging.example.test")
+
+
+@pytest.fixture
+def session(tmp_path_factory):
+    from wpcompare.session import Session
+
+    s = Session()
+    s.compare(
+        workdir=str(tmp_path_factory.mktemp("work")),
+        staging_theme=str(FIX / "theme-staging"), live_theme=str(FIX / "theme-live"),
+        staging_sql=str(FIX / "staging.sql"), live_sql=str(FIX / "live.sql"),
+    )
+    yield s
+    s.close()
