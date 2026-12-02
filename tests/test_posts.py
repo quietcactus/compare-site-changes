@@ -1,3 +1,6 @@
+import pytest
+
+from wpcompare.phpser import make_rewriter
 from wpcompare.posts import acf_field_type, acf_label, list_posts, post_detail
 from wpcompare.workspace import Dump
 
@@ -87,3 +90,43 @@ def test_repeated_meta_keyed_by_occurrence(tmp_path):
     with s, l:
         d = post_detail(s, l, "1", None, identity)
         assert d["meta"] == [{"label": "k #1", "staging": "b", "live": None}]
+
+
+def test_meta_row_order_irrelevant(tmp_path):
+    s, l = _pair(tmp_path, "('1','1','a','1'),('2','1','b','2')", "('1','1','b','2'),('2','1','a','1')")
+    with s, l:
+        assert list_posts(s, l, identity) == []
+
+
+def test_live_meta_value_is_rewritten(tmp_path):
+    s, l = _pair(tmp_path, "('1','1','u','https://staging.example.test/x')", "('1','1','u','https://example.test/x')")
+    with s, l:
+        assert list_posts(s, l, make_rewriter("https://example.test", "https://staging.example.test")) == []
+
+
+def test_collision_requires_side_type(dumps, rw):
+    with pytest.raises(ValueError):
+        post_detail(*dumps, "30", None, rw)
+
+
+def test_staging_only_post_listed(tmp_path):
+    s, l = _pair(tmp_path, "('1','1','a','1')", "('1','1','a','1')")
+    with s, l:
+        s.conn.execute("INSERT INTO posts (_ord, ID, post_title, post_type, post_status) VALUES (9, '2', 'Only', 'page', 'draft')")
+        assert [(p.id, p.state) for p in list_posts(s, l, identity)] == [("2", "staging_only")]
+
+
+def test_term_only_difference_marks_changed(tmp_path):
+    s, l = _pair(tmp_path, "('1','1','a','1')", "('1','1','a','1')")
+    with s, l:
+        for d, tt in ((s, "1"), (l, "1")):
+            d.tables.update({"term_relationships": 1, "term_taxonomy": 1, "terms": 1})
+            d.conn.execute("CREATE TABLE term_relationships (_ord INTEGER, object_id TEXT, term_taxonomy_id TEXT)")
+            d.conn.execute("CREATE TABLE term_taxonomy (_ord INTEGER, term_taxonomy_id TEXT, term_id TEXT, taxonomy TEXT)")
+            d.conn.execute("CREATE TABLE terms (_ord INTEGER, term_id TEXT, slug TEXT)")
+            d.conn.execute("INSERT INTO term_taxonomy VALUES (1, '1', '1', 'category')")
+        s.conn.execute("INSERT INTO terms VALUES (1, '1', 'a')")
+        l.conn.execute("INSERT INTO terms VALUES (1, '1', 'b')")
+        for d in (s, l):
+            d.conn.execute("INSERT INTO term_relationships VALUES (1, '1', '1')")
+        assert [(p.id, p.state) for p in list_posts(s, l, identity)] == [("1", "changed")]

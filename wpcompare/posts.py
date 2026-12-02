@@ -19,11 +19,22 @@ class PostSummary:
     noise: bool
 
 
+def _digest(row, cols):
+    return hashlib.md5(repr([row.get(c) for c in cols]).encode("utf-8", "surrogatepass")).digest()
+
+
 def _posts(dump, rewrite=None):
+    """post_id -> light summary; full rows (post_content) are not kept."""
     out = {}
     if "posts" in dump.tables:
         for r in dump.rows("posts"):
-            out[r["ID"]] = rewrite(r) if rewrite else r
+            if rewrite:
+                r = rewrite(r)
+            out[r["ID"]] = {
+                "ID": r["ID"], "post_type": r["post_type"], "post_title": r["post_title"],
+                "post_status": r["post_status"],
+                "fields": _digest(r, COMPARED_FIELDS), "modified": _digest(r, MODIFIED_FIELDS),
+            }
     return out
 
 
@@ -49,7 +60,7 @@ def _meta_signatures(dump, rewrite=None):
     for post_id, rows in groupby(cur, key=lambda r: r["post_id"]):
         h = hashlib.md5()
         empty = True
-        for item in _meta_items(rows, rewrite):
+        for item in sorted(_meta_items(rows, rewrite)):
             h.update(repr(item).encode("utf-8", "surrogatepass"))
             empty = False
         if not empty:
@@ -57,7 +68,7 @@ def _meta_signatures(dump, rewrite=None):
     return sigs
 
 
-def _term_sql(dump):
+def _term_sql():
     return (
         "SELECT tr.object_id AS object_id, tt.taxonomy AS taxonomy, t.slug AS slug "
         "FROM term_relationships tr "
@@ -73,7 +84,7 @@ def _has_term_tables(dump):
 def _term_sets(dump):
     out = {}
     if _has_term_tables(dump):
-        for r in dump.conn.execute(_term_sql(dump)):
+        for r in dump.conn.execute(_term_sql()):
             out.setdefault(r["object_id"], set()).add((r["taxonomy"], r["slug"]))
     return out
 
@@ -83,7 +94,7 @@ def _post_terms(dump, post_id):
     if not _has_term_tables(dump):
         return {}
     by_tax = {}
-    for r in dump.conn.execute(_term_sql(dump) + " WHERE tr.object_id = ?", (post_id,)):
+    for r in dump.conn.execute(_term_sql() + " WHERE tr.object_id = ?", (post_id,)):
         by_tax.setdefault(r["taxonomy"], []).append(r["slug"])
     return {k: ",".join(sorted(v)) for k, v in by_tax.items()}
 
@@ -118,13 +129,13 @@ def list_posts(staging, live, rewrite):
             out.append(_summary(l, "live_only"))
         else:
             changed = (
-                any(s.get(c) != l.get(c) for c in COMPARED_FIELDS)
+                s["fields"] != l["fields"]
                 or s_meta.get(pid) != l_meta.get(pid)
                 or s_terms.get(pid, set()) != l_terms.get(pid, set())
             )
             if changed:
                 out.append(_summary(s, "changed"))
-            elif any(s.get(c) != l.get(c) for c in MODIFIED_FIELDS):
+            elif s["modified"] != l["modified"]:
                 out.append(_summary(s, "changed", noise=True))
     return out
 
@@ -164,6 +175,8 @@ def post_detail(staging, live, post_id, side_type, rewrite):
     s = _posts_one(staging, post_id)
     l = _posts_one(live, post_id, rewrite)
     if s and l and s["post_type"] != l["post_type"]:
+        if side_type is None:
+            raise ValueError("post %s is a type collision, side_type is required" % post_id)
         if s["post_type"] == side_type:
             l = None
         else:
