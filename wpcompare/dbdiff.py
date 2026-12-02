@@ -4,8 +4,8 @@ from fnmatch import fnmatchcase
 NATURAL_KEYS = {
     "options": ["option_name"],
     "postmeta": ["post_id", "meta_key", "#"],
-    "usermeta": ["user_id", "meta_key", "#"],
-    "termmeta": ["term_id", "meta_key", "#"],
+    "usermeta": ["@user_login", "meta_key", "#"],
+    "termmeta": ["@slug", "@taxonomy", "meta_key", "#"],
     "terms": ["slug", "@taxonomy"],
     "term_taxonomy": ["@slug", "taxonomy"],
     "users": ["user_login"],
@@ -17,7 +17,12 @@ NOISE_TABLES = [
 ]
 NOISE_OPTIONS = ["_transient_*", "_site_transient_*", "cron", "rewrite_rules"]
 # term_id on term_taxonomy is a foreign auto-increment id that drifts between sites
-EXTRA_IGNORED = {"term_taxonomy": ["term_id"]}
+# count changes with post membership and would only add spurious diffs
+EXTRA_IGNORED = {
+    "term_taxonomy": ["term_id", "count"],
+    "usermeta": ["user_id"],
+    "termmeta": ["term_id"],
+}
 
 
 @dataclass
@@ -47,15 +52,18 @@ def _create_line(table, col):
 
 
 def _term_maps(dump):
-    """term_id -> taxonomy (first row wins) and term_id -> slug."""
-    tax, slug = {}, {}
+    """term_id -> taxonomy (first row wins), term_id -> slug, user_id -> user_login."""
+    tax, slug, login = {}, {}, {}
+    if "users" in dump.tables:
+        for r in dump.rows("users"):
+            login[r["ID"]] = r["user_login"]
     if "term_taxonomy" in dump.tables:
         for r in dump.rows("term_taxonomy"):
             tax.setdefault(r["term_id"], r["taxonomy"])
     if "terms" in dump.tables:
         for r in dump.rows("terms"):
             slug[r["term_id"]] = r["slug"]
-    return tax, slug
+    return tax, slug, login
 
 
 def _keyed(dump, base, rows):
@@ -63,18 +71,20 @@ def _keyed(dump, base, rows):
     table = dump.tables[base]
     spec = NATURAL_KEYS.get(base)
     if spec:
-        tax, slug = _term_maps(dump)
+        tax, slug, login = _term_maps(dump)
         seen = {}
         out = []
         for r in rows:
             parts = []
             for c in spec:
                 if c == "#":
-                    base_key = (r[spec[0]], r[spec[1]])
+                    base_key = tuple(parts)
                     parts.append(str(seen.get(base_key, 0)))
                     seen[base_key] = seen.get(base_key, 0) + 1
                 elif c == "@taxonomy":
                     parts.append(tax.get(r["term_id"]))
+                elif c == "@user_login":
+                    parts.append(login.get(r["user_id"]))
                 elif c == "@slug":
                     parts.append(slug.get(r["term_id"]))
                 else:
@@ -108,7 +118,7 @@ def diff_table(staging, live, base, rewrite):
     l_keyed = _keyed(live, base, l_rows) if l_rows else []
     l_map = {}
     for k, r in l_keyed:
-        l_map.setdefault(k, r)
+        l_map.setdefault(k, []).append(r)
 
     def is_noise(key, row):
         if noise_table:
@@ -116,19 +126,16 @@ def diff_table(staging, live, base, rewrite):
         return base == "options" and _matches(row["option_name"] or "", NOISE_OPTIONS)
 
     out = []
-    used = set()
     for key, s in s_keyed:
-        l = l_map.get(key) if key not in used else None
+        l = l_map[key].pop(0) if l_map.get(key) else None
         if l is None:
             out.append(RowDiff(base, key, "staging_only", s, None, [], is_noise(key, s)))
             continue
-        used.add(key)
         cols = [c for c in {**s, **l} if c not in ignored and s.get(c) != l.get(c)]
         if cols:
             out.append(RowDiff(base, key, "changed", s, l, cols, is_noise(key, s)))
-    s_keys = {k for k, _ in s_keyed}
     for key, l in l_keyed:
-        if key not in s_keys:
+        if l_map[key] and any(l is x for x in l_map[key]):
             out.append(RowDiff(base, key, "live_only", None, l, [], is_noise(key, l)))
     return out
 
