@@ -275,7 +275,7 @@ def main():
 
     atexit.register(cleanup)
     url = "http://127.0.0.1:%d/" % port
-    print("wp-site-compare running at %s (close this window to quit)" % url)
+    print("wp-site-compare running at %s (press Ctrl+C to quit)" % url)
     if not os.environ.get("WPC_NO_BROWSER"):
         threading.Timer(0.5, webbrowser.open, (url,)).start()
     # threaded=False keeps each Tk file dialog on the request thread, one at a time

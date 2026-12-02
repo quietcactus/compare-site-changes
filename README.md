@@ -22,13 +22,14 @@ All inputs are local files, and you can give any combination:
 - Staging theme folder and live theme folder
 - Staging `.sql` and live `.sql` (mysqldump files)
 - Staging URL and live URL (used to remove domain-only differences)
+- Staging and live table prefix (optional): detected from each dump, type one to override it
 
 Use the Browse buttons or type the paths. Then click Compare.
 
 ## Defaults and "must decide"
 
 - Changed posts, rows and files default to Keep staging.
-- Live-only rows default to Use live (brought into staging). You can untick them.
+- Live-only rows default to Use live (brought into staging). Press Keep staging (skip) on a row to leave it out.
 - Live-only posts and live-only files have no default. Each one must be decided (Bring to staging or skip) before you can write the output.
 - Staging-only items are never deleted. They always stay in the output.
 - Noisy data is hidden by default (toggle to show): transients, the `cron` option, Action Scheduler, sessions, Wordfence logs, Yoast indexable tables, `post_modified` only changes, revisions and autosaves.
@@ -54,6 +55,7 @@ Written to `output/<YYYYMMDD-HHMMSS>/` next to the exe (or the current folder wh
 - IDs inside `post_content` (shortcodes, block attributes) are not rewritten when a post gets a new ID.
 - Uploads are not copied, only listed.
 - Multisite is not supported.
+- Term counts are not recalculated. After the import, run `wp term recount <taxonomy>` with WP-CLI (for example `wp term recount category post_tag`).
 - Dumps made with `--hex-blob` may not round-trip binary columns.
 
 ## Security
