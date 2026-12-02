@@ -66,13 +66,10 @@ def _write_sql(session, path, ops):
     lines = [] if last in (b"", b"\n") else [""]
     # the dump's footer restores the client charset and time zone, so set them again for the block
     lines += ["-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;", "SET TIME_ZONE='+00:00';",
-              "SET FOREIGN_KEY_CHECKS=0;", "START TRANSACTION;"]
-    pending = set(new_tables(session, ops))
-    for op in ops:
-        if op.kind == "insert" and op.table in pending:
-            pending.discard(op.table)
-            lines.append(render_create(op.table, session))
-        lines.append(render_op(op, session.staging))
+              "SET FOREIGN_KEY_CHECKS=0;"]
+    # CREATE TABLE commits implicitly in MySQL, so it must run before the transaction opens
+    lines += [render_create(t, session) for t in new_tables(session, ops)]
+    lines += ["START TRANSACTION;"] + [render_op(op, session.staging) for op in ops]
     lines += ["COMMIT;", "SET FOREIGN_KEY_CHECKS=1;", ""]
     with open(path, "a", **ENCODING) as f:
         f.write("\n".join(lines))

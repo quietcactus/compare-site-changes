@@ -159,9 +159,12 @@ def test_live_only_table_created(tmp_path):
         assert s.selections['row:cf_log:["1"]'] == "live"
         _decide_all(s, "staging")
         paths = write_output(s, str(tmp_path / "out"))
-        block = Path(paths["sql"]).read_text(encoding="utf-8").split("START TRANSACTION;")[1]
+        block = Path(paths["sql"]).read_text(encoding="utf-8").split("-- wp-site-compare changes")[1]
+        fk = block.index("SET FOREIGN_KEY_CHECKS=0;")
         create = block.index("CREATE TABLE IF NOT EXISTS `wp_cf_log` (\n  `id` bigint(20) NOT NULL,")
-        assert create < block.index("INSERT INTO `wp_cf_log` (`id`, `msg`) VALUES ('1', 'café');")
+        start = block.index("START TRANSACTION;")
+        insert = block.index("INSERT INTO `wp_cf_log` (`id`, `msg`) VALUES ('1', 'café');")
+        assert fk < create < start < insert
         assert block.count("CREATE TABLE") == 1 and "wpx_" not in block
         assert "table wp_cf_log created from the live definition" in Path(paths["report"]).read_text(encoding="utf-8")
     finally:
