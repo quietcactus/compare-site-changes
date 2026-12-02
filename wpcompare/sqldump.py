@@ -2,22 +2,22 @@ import re
 from dataclasses import dataclass
 
 CHUNK = 1 << 20
-ENCODING = {"encoding": "utf-8", "errors": "surrogateescape"}
+ENCODING = {"encoding": "utf-8-sig", "errors": "surrogateescape", "newline": ""}
 
 _QUOTE_END = {q: re.compile(r"[\\" + q + "]") for q in ("'", '"', "`")}
 _CREATE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`((?:[^`]|``)+)`", re.I)
 _PK = re.compile(r"PRIMARY\s+KEY\s*\(([^)]*)\)", re.I)
 _COLUMN = re.compile(r"`((?:[^`]|``)+)`")
 _INSERT = re.compile(
-    r"INSERT\s+(?:IGNORE\s+)?INTO\s+`((?:[^`]|``)+)`\s*(?:\(([^)]*)\))?\s*VALUES\s*", re.I
+    r"(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+(?:`(?:[^`]|``)+`\.)?`((?:[^`]|``)+)`\s*(?:\(([^)]*)\))?\s*VALUES\s*", re.I
 )
 _STRING = {
     q: re.compile(q + r"((?:[^" + q + r"\\]|\\.|" + q + q + ")*)" + q, re.S)
     for q in ("'", '"')
 }
-_BINARY = re.compile(r"_binary\s*", re.I)
+_INTRODUCER = re.compile(r"_[A-Za-z0-9]+\s*(?=['\"])")
 _BARE = re.compile(r"[^,)\s]+")
-_ESCAPE = re.compile(r"\\(.)|(['\"])\2", re.S)
+_ESCAPE = {q: re.compile(r"\\(.)|" + q + q, re.S) for q in ("'", '"')}
 _UNESCAPES = {"0": "\0", "b": "\b", "n": "\n", "r": "\r", "t": "\t", "Z": "\x1a"}
 _LITERAL_ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\0": "\\0", "\x1a": "\\Z"}
 
@@ -105,8 +105,8 @@ def _statements(f):
         yield tail
 
 
-def _unquote(s):
-    return _ESCAPE.sub(lambda m: _UNESCAPES.get(m.group(1), m.group(1)) if m.group(1) else m.group(2), s)
+def _unquote(s, quote):
+    return _ESCAPE[quote].sub(lambda m: _UNESCAPES.get(m.group(1), m.group(1)) if m.group(1) else quote, s)
 
 
 def _parse_create(stmt):
@@ -126,6 +126,13 @@ def _parse_create(stmt):
 
 def _parse_values(s, i):
     """Yield one list of values per parenthesised tuple in s starting at i."""
+    try:
+        yield from _parse_tuples(s, i)
+    except IndexError:
+        raise ValueError("truncated VALUES list") from None
+
+
+def _parse_tuples(s, i):
     n = len(s)
     while i < n:
         while i < n and s[i] in " \t\r\n,":
@@ -139,14 +146,14 @@ def _parse_values(s, i):
         while True:
             while s[i] in " \t\r\n":
                 i += 1
-            b = _BINARY.match(s, i)
+            b = _INTRODUCER.match(s, i)
             if b:
                 i = b.end()
             if s[i] in "'\"":
                 m = _STRING[s[i]].match(s, i)
                 if not m:
                     raise ValueError("unterminated string in VALUES")
-                row.append(_unquote(m.group(1)))
+                row.append(_unquote(m.group(1), s[i]))
             else:
                 m = _BARE.match(s, i)
                 if not m:
@@ -173,10 +180,10 @@ def iter_dump(path):
                 table = _parse_create(stmt)
                 tables[table.name] = table
                 yield "table", table
-            elif head.startswith("INSERT"):
+            elif head.startswith(("INSERT", "REPLACE")):
                 m = _INSERT.match(stmt)
                 if not m:
-                    continue
+                    raise ValueError("unsupported INSERT/REPLACE: %r" % stmt[:80])
                 name = m.group(1).replace("``", "`")
                 listed = [n.replace("``", "`") for n in _COLUMN.findall(m.group(2) or "")]
                 table = tables.get(name)

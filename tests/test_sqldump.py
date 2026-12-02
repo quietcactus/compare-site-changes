@@ -67,3 +67,43 @@ def test_chunk_boundaries(tmp_path, monkeypatch, chunk):
     p.write_text(sql, encoding="utf-8")
     rows = [r[1][1] for r in iter_dump(str(p)) if r[0] == "row"]
     assert rows == [["x\\", "y'z;"]]
+
+
+def _rows(tmp_path, sql):
+    p = tmp_path / "d.sql"
+    p.write_bytes(sql.encode("utf-8"))
+    return [r[1][1] for r in iter_dump(str(p)) if r[0] == "row"]
+
+
+def test_other_quote_not_collapsed(tmp_path):
+    assert _rows(tmp_path, "INSERT INTO `t` VALUES ('<a alt=\"\">x',\"it''s\");\n") == [['<a alt="">x', "it''s"]]
+
+
+def test_crlf_preserved(tmp_path):
+    assert _rows(tmp_path, "INSERT INTO `t` VALUES ('r1\r\nr2');\n") == [["r1\r\nr2"]]
+
+
+def test_replace_and_db_qualified(tmp_path):
+    sql = "REPLACE INTO `t` VALUES (1);\nINSERT INTO `db`.`t` VALUES (2);\n"
+    assert _rows(tmp_path, sql) == [["1"], ["2"]]
+
+
+def test_unsupported_insert_raises(tmp_path):
+    with pytest.raises(ValueError):
+        _rows(tmp_path, "INSERT INTO t2 SELECT * FROM t;\n")
+
+
+@pytest.mark.parametrize("tail", ["(1,'a'", "(1,", "(1", "("])
+def test_truncated_tuple_raises(tmp_path, tail):
+    with pytest.raises(ValueError):
+        _rows(tmp_path, "INSERT INTO `t` VALUES " + tail)
+
+
+def test_charset_introducer(tmp_path):
+    assert _rows(tmp_path, "INSERT INTO `t` VALUES (_utf8mb4'z',_binary 'b',_latin1 \"q\");\n") == [["z", "b", "q"]]
+
+
+def test_bom_before_create(tmp_path):
+    p = tmp_path / "d.sql"
+    p.write_bytes(b"\xef\xbb\xbfCREATE TABLE `t` (\n  `a` int\n);\n")
+    assert [i[0] for i in iter_dump(str(p))] == ["table"]
