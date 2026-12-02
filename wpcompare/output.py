@@ -109,6 +109,7 @@ def _report(session, ops, notes):
         "posts with differences: %d" % len(session.posts),
         "table rows with differences: %d" % rows,
         "files with differences: %d" % len(session.file_diffs),
+        "URL rewrite failures during compare: %d" % len(session.compare_failures),
         "SQL statements appended: %d inserts, %d deletes" % (
             sum(o.kind == "insert" for o in ops), sum(o.kind == "delete" for o in ops)),
     ])

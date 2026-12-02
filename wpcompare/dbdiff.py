@@ -42,6 +42,11 @@ class RowDiff:
     noise: bool = False
 
 
+def row_ref(table, row):
+    """The row's primary key as text, or None for a table without one."""
+    return "/".join(str(row[c]) for c in table.pk) if table.pk else None
+
+
 def _matches(name, patterns):
     return any(fnmatchcase(name, p) for p in patterns)
 
@@ -130,7 +135,10 @@ def diff_table(staging, live, base, rewrite):
     noise_table = _matches(base, NOISE_TABLES)
 
     s_rows = list(staging.rows(base)) if base in staging.tables else []
-    l_rows = [_unprefix(staging, live, base, rewrite(r)) for r in live.rows(base)] if base in live.tables else []
+    l_rows = []
+    if base in live.tables:
+        table = live.tables[base]
+        l_rows = [_unprefix(staging, live, base, rewrite(r, (base, row_ref(table, r)))) for r in live.rows(base)]
     s_keyed = _keyed(staging, base, s_rows) if s_rows else []
     l_keyed = _keyed(live, base, l_rows) if l_rows else []
     l_map = {}

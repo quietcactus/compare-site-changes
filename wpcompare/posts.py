@@ -31,7 +31,7 @@ def _posts(dump, rewrite=None):
     if "posts" in dump.tables:
         for r in dump.rows("posts"):
             if rewrite:
-                r = rewrite(r)
+                r = rewrite(r, ("posts", r["ID"]))
             out[r["ID"]] = {
                 "ID": r["ID"], "post_type": r["post_type"], "post_title": r["post_title"],
                 "post_status": r["post_status"],
@@ -47,7 +47,9 @@ def _meta_items(rows, rewrite=None):
         key = r["meta_key"]
         if key in IGNORED_META:
             continue
-        value = rewrite({"v": r["meta_value"]})["v"] if rewrite else r["meta_value"]
+        value = r["meta_value"]
+        if rewrite:
+            value = rewrite({"v": value}, ("postmeta", "%s/%s" % (r["post_id"], key)))["v"]
         n = seen.get(key, 0)
         seen[key] = n + 1
         yield (key, n), value

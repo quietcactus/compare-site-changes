@@ -173,10 +173,11 @@ def _term_ops(staging, live, live_pid, new_pid, rewrite, alloc, notes):
             term_id = alloc.ids.get(("terms", term["term_id"]))
             if term_id is None:
                 term_id = alloc.next("terms", "term_id")
-                ops.append(Op("insert", "terms", {**rewrite(term), "term_id": term_id}))
+                ops.append(Op("insert", "terms", {**rewrite(term, ("terms", term["term_id"])), "term_id": term_id}))
                 alloc.ids[("terms", term["term_id"])] = term_id
             tt_id = alloc.next("term_taxonomy", "term_taxonomy_id")
-            tt_row = {**rewrite(tt), "term_taxonomy_id": tt_id, "term_id": term_id}
+            tt_row = {**rewrite(tt, ("term_taxonomy", tt["term_taxonomy_id"])),
+                      "term_taxonomy_id": tt_id, "term_id": term_id}
             tt_row.update({c: "0" for c in ("parent", "count") if c in tt_row})
             ops.append(Op("insert", "term_taxonomy", tt_row))
             alloc.ids[("term_taxonomy", tt["term_taxonomy_id"])] = tt_id
@@ -227,7 +228,7 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc, acf_fields=No
     ops = []
     for p in brought:
         old, new = p["ID"], id_map[p["ID"]]
-        row = {**rewrite(p), "ID": new}
+        row = {**rewrite(p, ("posts", old)), "ID": new}
         label = "%s %s" % (p["post_type"], p["post_title"])
         if "post_author" in row:
             row["post_author"], note = _author(staging, live, alloc, p["post_author"])
@@ -242,7 +243,8 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc, acf_fields=No
                 notes.append("%s: parent ID %s not on staging, set to 0" % (label, parent))
         ops.append(Op("insert", "posts", row))
         for m in metas[old]:
-            mrow = {**_strip_auto(live, "postmeta", rewrite(m)), "post_id": new}
+            where = ("postmeta", "%s/%s" % (old, m["meta_key"]))
+            mrow = {**_strip_auto(live, "postmeta", rewrite(m, where)), "post_id": new}
             kind = _ref_kind(live, old, m["meta_key"], acf_fields)
             if kind:
                 try:

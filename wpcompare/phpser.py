@@ -77,12 +77,13 @@ def replace_url(value, old, new):
 
 
 def make_rewriter(old, new):
-    def rewrite(row):
+    def rewrite(row, where=None):
+        """where names the row, e.g. ("posts", "12"); failures are kept as (where, first 80 chars)."""
         out = {}
         for key, value in row.items():
             out[key], ok = replace_url(value, old, new)
             if not ok:
-                rewrite.failures.append(value[:80])
+                rewrite.failures.append((where, value[:80]))
         return out
 
     rewrite.failures = []

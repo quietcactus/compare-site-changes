@@ -60,7 +60,9 @@ def test_rewriter_collects_failures():
     bad = 'a:1:{s:4:"text";s:99:"https://example.test";}'
     row = rw({"a": "x https://example.test", "b": bad, "c": None})
     assert row == {"a": "x https://s.example.test", "b": bad, "c": None}
-    assert rw.failures == [bad[:80]]
+    assert rw.failures == [(None, bad[:80])]
+    rw({"b": bad}, ("options", "4"))
+    assert rw.failures[-1] == (("options", "4"), bad[:80])
 
 
 def test_pretty():

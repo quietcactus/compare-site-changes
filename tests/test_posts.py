@@ -5,7 +5,7 @@ from wpcompare.posts import acf_field_type, acf_label, list_posts, post_detail
 from wpcompare.workspace import Dump
 
 
-def identity(row):
+def identity(row, where=None):
     return row
 
 

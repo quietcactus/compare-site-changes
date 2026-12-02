@@ -1,7 +1,7 @@
 import json
 import os
 
-from wpcompare.dbdiff import diff_all
+from wpcompare.dbdiff import diff_all, row_ref
 from wpcompare.files import diff_folders
 from wpcompare.ops import IdAllocator, plan_bring, plan_row_live, plan_use_live
 from wpcompare.phpser import make_rewriter
@@ -39,6 +39,7 @@ class Session:
         self.acf_fields = {}
         self.selections = {}
         self.skipped = []
+        self.compare_failures = []
 
     def close(self):
         for dump in (self.staging, self.live):
@@ -76,6 +77,7 @@ class Session:
             self.rewrite = make_rewriter(live_url, staging_url)
             self.posts = list_posts(self.staging, self.live, self.rewrite)
             self.table_diffs = diff_all(self.staging, self.live, self.rewrite)
+            self.compare_failures = list(dict.fromkeys(self.rewrite.failures))
         if staging_theme is not None:
             self.file_diffs = diff_folders(staging_theme, live_theme)
             self.acf_fields = load_acf_json(live_theme, staging_theme)
@@ -141,6 +143,7 @@ class Session:
         id_map = {}
         ops, notes = [], []
         self.skipped = []
+        start = len(self.rewrite.failures)
 
         def add(item, planned):
             ops.extend(planned[0])
@@ -160,5 +163,14 @@ class Session:
             add(d, plan_row_live(d, self.staging, self.live, alloc, id_map))
         if alloc.unbrought_reserved():
             raise RuntimeError("posts reserved but never planned: %s" % alloc.unbrought_reserved())
-        notes += [REWRITE_SKIPPED + f for f in dict.fromkeys(self.rewrite.failures)]
+        # posts are rewritten again while planning; table rows were rewritten during compare
+        failures = self.rewrite.failures[start:]
+        skipped = {id(x) for x in self.skipped}
+        written = {}
+        for d in rows:
+            ref = row_ref(self.live.tables[d.table], d.live)
+            if ref is not None and id(d) not in skipped:
+                written[(d.table, ref)] = "/".join("NULL" if k is None else str(k) for k in d.key)
+        failures += [((where[0], written[where]), text) for where, text in self.compare_failures if where in written]
+        notes += [REWRITE_SKIPPED + "%s %s: %s" % (t, k, text) for (t, k), text in dict.fromkeys(failures)]
         return ops, notes
