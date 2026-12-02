@@ -37,6 +37,7 @@ class Session:
         self.table_diffs = {}
         self.file_diffs = []
         self.selections = {}
+        self.skipped = []
 
     def close(self):
         for dump in (self.staging, self.live):
@@ -134,21 +135,24 @@ class Session:
         alloc.reserve_posts([p.id for p in bring])
         id_map = {}
         ops, notes = [], []
+        self.skipped = []
 
-        def add(planned):
+        def add(item, planned):
             ops.extend(planned[0])
             notes.extend(planned[1])
+            if not planned[0]:
+                self.skipped.append(item)
 
-        for d in rows:
-            if d.table in EARLY_TABLES:
-                add(plan_row_live(d, self.staging, self.live, alloc, id_map))
+        # dumps list tables alphabetically (term_taxonomy before terms), but each map needs its owner first
+        for d in sorted((d for d in rows if d.table in EARLY_TABLES), key=lambda d: EARLY_TABLES.index(d.table)):
+            add(d, plan_row_live(d, self.staging, self.live, alloc, id_map))
         for p in use_live:
-            add(plan_use_live(self.staging, self.live, p.id, self.rewrite, alloc))
+            add(p, plan_use_live(self.staging, self.live, p.id, self.rewrite, alloc))
         for p in bring:
-            add(plan_bring(self.staging, self.live, p.id, self.rewrite, alloc))
-        for d in rows:
-            if d.table not in EARLY_TABLES:
-                add(plan_row_live(d, self.staging, self.live, alloc, id_map))
+            add(p, plan_bring(self.staging, self.live, p.id, self.rewrite, alloc))
+        # commentmeta also sorts before comments, and its comment_id follows the comments id map
+        for d in sorted((d for d in rows if d.table not in EARLY_TABLES), key=lambda d: d.table == "commentmeta"):
+            add(d, plan_row_live(d, self.staging, self.live, alloc, id_map))
         if alloc.unbrought_reserved():
             raise RuntimeError("posts reserved but never planned: %s" % alloc.unbrought_reserved())
         notes += [REWRITE_SKIPPED + f for f in dict.fromkeys(self.rewrite.failures)]

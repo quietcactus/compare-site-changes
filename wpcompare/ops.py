@@ -295,6 +295,39 @@ def _staging_owner(staging, live, base, live_id, id_map):
     return (r[0] if r else None), "%s/%s" % (tt["taxonomy"], term["slug"])
 
 
+def _comment_refs(diff, row, staging, live, alloc, known, notes):
+    """Point a live-only comment / commentmeta row at staging ids; False when it has nothing to attach to."""
+    label = "%s %s" % (diff.table, "/".join(map(str, diff.key)))
+    if diff.table == "commentmeta":
+        cid = row.get("comment_id")
+        if ("comments", cid) in known:
+            row["comment_id"] = known[("comments", cid)]
+        elif _one(staging, "comments", {"comment_ID": cid}) is None:
+            notes.append("%s: comment %s not on staging and not brought, skipped" % (label, cid))
+            return False
+        return True
+    pid = row.get("comment_post_ID")
+    if pid in alloc.posts and pid in alloc.inserted:
+        row["comment_post_ID"] = alloc.posts[pid]
+    elif pid and pid != "0":
+        post = _one(live, "posts", {"ID": pid})
+        if not _on_staging(staging, post):
+            name = "%s (live ID %s)" % (post["post_title"], pid) if post else "live ID %s" % pid
+            notes.append("%s: post %s is not on staging and not brought, skipped" % (label, name))
+            return False
+    uid = row.get("user_id")
+    if uid and uid != "0":
+        new, who = _staging_owner(staging, live, "users", uid, known)
+        if new is None:
+            new = "0"
+            notes.append("%s: user %s not on staging, user_id set to 0" % (label, who))
+        row["user_id"] = new
+    parent = row.get("comment_parent")
+    if parent and parent != "0":
+        row["comment_parent"] = known.get(("comments", parent), parent)
+    return True
+
+
 def plan_row_live(diff, staging, live, alloc, id_map):
     base = diff.table
     table = staging.tables.get(base) or live.tables[base]
@@ -317,10 +350,17 @@ def plan_row_live(diff, staging, live, alloc, id_map):
             notes.append("%s %s: %s %s not on staging, skipped" % (base, diff.key, owner, who))
             return [], notes
         row[col] = new
+    if base == "term_taxonomy" and row.get("parent") not in (None, "", "0"):
+        new, who = _staging_owner(staging, live, "terms", row["parent"], known)
+        if new is None:
+            notes.append("%s %s: parent term %s not on staging, set to 0" % (base, diff.key, who))
+        row["parent"] = new or "0"
+    if base in ("comments", "commentmeta") and not _comment_refs(diff, row, staging, live, alloc, known, notes):
+        return [], notes
     if base in META_TABLES:
         return [Op("insert", base, _strip_auto(live, base, row))], notes
     if len(pk) == 1:
-        # shortcut: other id columns (term_taxonomy.parent, plugin foreign keys) are copied as-is, map them if they matter
+        # shortcut: other id columns (plugin foreign keys) are copied as-is, map them if they matter
         old = row[pk[0]]
         if (base, old) in known:
             id_map[(base, old)] = known[(base, old)]

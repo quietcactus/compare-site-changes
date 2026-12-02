@@ -64,8 +64,10 @@ def _write_sql(session, path, ops):
         f.seek(max(os.path.getsize(path) - 1, 0))
         last = f.read(1)
     lines = [] if last in (b"", b"\n") else [""]
-    # the dump's footer restores the client charset and time zone, so set them again for the block
-    lines += ["-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;", "SET TIME_ZONE='+00:00';",
+    # the dump's footer restores the client charset, time zone and SQL mode, so set them again for the block;
+    # the server default mode (NO_ZERO_DATE, strict) rejects WordPress zero dates
+    lines += ["-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;",
+              "/*!40101 SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;", "SET TIME_ZONE='+00:00';",
               "SET FOREIGN_KEY_CHECKS=0;"]
     # CREATE TABLE commits implicitly in MySQL, so it must run before the transaction opens
     lines += [render_create(t, session) for t in new_tables(session, ops)]
@@ -95,6 +97,8 @@ def _report(session, ops, notes):
     other = [n for n in notes if not n.startswith((UPLOAD, REWRITE_SKIPPED))]
     rows = sum(len(d) for d in session.table_diffs.values())
     kept = [(k, i) for k, i in session.chosen("staging") if _is_live_only(k, i)]
+    skipped = {id(i) for i in session.skipped}
+    live = session.chosen("live")
 
     def section(title, items):
         return ["", "## " + title, ""] + (["- " + i for i in items] or ["- none"])
@@ -108,7 +112,8 @@ def _report(session, ops, notes):
         "SQL statements appended: %d inserts, %d deletes" % (
             sum(o.kind == "insert" for o in ops), sum(o.kind == "delete" for o in ops)),
     ])
-    lines += section("Live versions applied", [_label(k, i) for k, i in session.chosen("live")])
+    lines += section("Live versions applied", [_label(k, i) for k, i in live if id(i) not in skipped])
+    lines += section("Skipped (see notes)", [_label(k, i) for k, i in live if id(i) in skipped])
     lines += section("Live-only items kept as staging", [_label(k, i) + ": not brought" for k, i in kept])
     lines += section("Required uploads", uploads)
     lines += section("URL rewrite failures", failures)

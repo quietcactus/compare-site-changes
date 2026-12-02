@@ -63,8 +63,9 @@ def test_output_written(session, tmp_path):
     assert (tmp_path / "theme" / "template-new.php").exists()
     assert "Staging Draft" in STAGING_SQL.read_text(encoding="utf-8")
     block = sql[len(STAGING_SQL.read_text(encoding="utf-8")):]
-    assert block.splitlines()[:5] == [
-        "-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;", "SET TIME_ZONE='+00:00';",
+    assert block.splitlines()[:6] == [
+        "-- wp-site-compare changes", "/*!40101 SET NAMES utf8mb4 */;",
+        "/*!40101 SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;", "SET TIME_ZONE='+00:00';",
         "SET FOREIGN_KEY_CHECKS=0;", "START TRANSACTION;",
     ]
     assert block.endswith("COMMIT;\nSET FOREIGN_KEY_CHECKS=1;\n")
