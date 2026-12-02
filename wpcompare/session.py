@@ -5,7 +5,7 @@ from wpcompare.dbdiff import diff_all
 from wpcompare.files import diff_folders
 from wpcompare.ops import IdAllocator, plan_bring, plan_row_live, plan_use_live
 from wpcompare.phpser import make_rewriter
-from wpcompare.posts import list_posts
+from wpcompare.posts import list_posts, load_acf_json
 from wpcompare.workspace import Dump
 
 CHOICES = ("staging", "live", None)
@@ -36,6 +36,7 @@ class Session:
         self.posts = []
         self.table_diffs = {}
         self.file_diffs = []
+        self.acf_fields = {}
         self.selections = {}
         self.skipped = []
 
@@ -75,6 +76,7 @@ class Session:
             self.table_diffs = diff_all(self.staging, self.live, self.rewrite)
         if staging_theme is not None:
             self.file_diffs = diff_folders(staging_theme, live_theme)
+            self.acf_fields = load_acf_json(live_theme, staging_theme)
         self.inputs = {
             "staging_theme": staging_theme and str(staging_theme), "live_theme": live_theme and str(live_theme),
             "staging_sql": staging_sql and str(staging_sql), "live_sql": live_sql and str(live_sql),
@@ -147,9 +149,9 @@ class Session:
         for d in sorted((d for d in rows if d.table in EARLY_TABLES), key=lambda d: EARLY_TABLES.index(d.table)):
             add(d, plan_row_live(d, self.staging, self.live, alloc, id_map))
         for p in use_live:
-            add(p, plan_use_live(self.staging, self.live, p.id, self.rewrite, alloc))
+            add(p, plan_use_live(self.staging, self.live, p.id, self.rewrite, alloc, self.acf_fields))
         for p in bring:
-            add(p, plan_bring(self.staging, self.live, p.id, self.rewrite, alloc))
+            add(p, plan_bring(self.staging, self.live, p.id, self.rewrite, alloc, self.acf_fields))
         # commentmeta also sorts before comments, and its comment_id follows the comments id map
         for d in sorted((d for d in rows if d.table not in EARLY_TABLES), key=lambda d: d.table == "commentmeta"):
             add(d, plan_row_live(d, self.staging, self.live, alloc, id_map))

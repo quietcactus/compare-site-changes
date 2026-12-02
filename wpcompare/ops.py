@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import phpserialize
 
 from wpcompare.dbdiff import EXTRA_IGNORED, NATURAL_KEYS, _auto_increment_cols
-from wpcompare.posts import _has_term_tables, acf_field_type
+from wpcompare.posts import IGNORED_META, _has_term_tables, acf_field_type
 
 ATTACHMENT_TYPES = {"image", "gallery", "file"}
 POST_REF_TYPES = {"post_object", "relationship", "page_link"}
@@ -68,12 +68,12 @@ def _one(dump, base, where):
     return rows[0] if rows else None
 
 
-def _ref_kind(live, post_id, meta_key):
+def _ref_kind(live, post_id, meta_key, acf_fields=None):
     if meta_key == "_thumbnail_id":
         return "attachment"
     if meta_key.startswith("_"):
         return None
-    t = acf_field_type(live, post_id, meta_key)
+    t = acf_field_type(live, post_id, meta_key, acf_fields)
     if t in ATTACHMENT_TYPES:
         return "attachment"
     return "post" if t in POST_REF_TYPES else None
@@ -114,6 +114,16 @@ def _remap(value, id_map):
 def _on_staging(staging, live_row):
     s = _one(staging, "posts", {"ID": live_row["ID"]}) if live_row else None
     return s is not None and s["post_type"] == live_row["post_type"]
+
+
+def _suspect_id(staging, live, value, refs):
+    """True when value is a bare live post ID that is remapped this run or missing on staging."""
+    if not (value and value.isdigit() and value != "0"):
+        return False
+    if value in refs:
+        return refs[value] != value
+    row = _one(live, "posts", {"ID": value})
+    return row is not None and not _on_staging(staging, row)
 
 
 def _author(staging, live, alloc, live_author):
@@ -175,7 +185,7 @@ def _term_ops(staging, live, live_pid, new_pid, rewrite, alloc, notes):
     return ops
 
 
-def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
+def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc, acf_fields=None):
     main = _one(live, "posts", {"ID": post_id})
     if main is None:
         raise ValueError("post %s not on live" % post_id)
@@ -193,7 +203,7 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
         return live.find("postmeta", {"post_id": pid}) if "postmeta" in live.tables else []
 
     for m in meta_of(post_id):
-        if _ref_kind(live, post_id, m["meta_key"]) != "attachment":
+        if _ref_kind(live, post_id, m["meta_key"], acf_fields) != "attachment":
             continue
         try:
             ids, _ = _parse_ids(m["meta_value"])
@@ -233,7 +243,7 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
         ops.append(Op("insert", "posts", row))
         for m in metas[old]:
             mrow = {**_strip_auto(live, "postmeta", rewrite(m)), "post_id": new}
-            kind = _ref_kind(live, old, m["meta_key"])
+            kind = _ref_kind(live, old, m["meta_key"], acf_fields)
             if kind:
                 try:
                     ids, _ = _parse_ids(mrow["meta_value"])
@@ -244,6 +254,10 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
                 for t in ids:
                     if t not in refs and not _on_staging(staging, _one(live, "posts", {"ID": t})):
                         notes.append("%s: %s references post ID %s, not on staging" % (label, m["meta_key"], t))
+            elif (m["meta_key"] not in IGNORED_META and _suspect_id(staging, live, m["meta_value"], refs)
+                  and (m["meta_key"].startswith("_") or acf_field_type(live, old, m["meta_key"], acf_fields) is None)):
+                notes.append("%s: meta %s = %s may reference post %s; check by hand"
+                             % (label, m["meta_key"], m["meta_value"], m["meta_value"]))
             if m["meta_key"] == "_wp_attached_file" and m["meta_value"]:
                 notes.append("upload required: wp-content/uploads/%s" % m["meta_value"])
             ops.append(Op("insert", "postmeta", mrow))
@@ -260,11 +274,11 @@ def _plan_posts(staging, live, post_id, keep_main, rewrite, alloc):
     return ops, notes, id_map
 
 
-def plan_bring(staging, live, post_id, rewrite, alloc):
-    return _plan_posts(staging, live, post_id, False, rewrite, alloc)
+def plan_bring(staging, live, post_id, rewrite, alloc, acf_fields=None):
+    return _plan_posts(staging, live, post_id, False, rewrite, alloc, acf_fields)
 
 
-def plan_use_live(staging, live, post_id, rewrite, alloc):
+def plan_use_live(staging, live, post_id, rewrite, alloc, acf_fields=None):
     if not _on_staging(staging, _one(live, "posts", {"ID": post_id})):
         raise ValueError("post %s is not the same post type on both sides, use plan_bring" % post_id)
     if post_id in alloc.inserted:
@@ -273,7 +287,7 @@ def plan_use_live(staging, live, post_id, rewrite, alloc):
     for base, col in (("postmeta", "post_id"), ("term_relationships", "object_id")):
         if base in staging.tables:
             deletes.append(Op("delete", base, {col: post_id}))
-    ops, notes, _ = _plan_posts(staging, live, post_id, True, rewrite, alloc)
+    ops, notes, _ = _plan_posts(staging, live, post_id, True, rewrite, alloc, acf_fields)
     return deletes + ops, notes
 
 

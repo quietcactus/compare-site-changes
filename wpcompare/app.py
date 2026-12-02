@@ -178,7 +178,7 @@ def create_app(port, token, workdir):
         compared()
         if session.staging is None:
             abort(404)
-        detail = post_detail(session.staging, session.live, post_id, post_type, session.rewrite)
+        detail = post_detail(session.staging, session.live, post_id, post_type, session.rewrite, session.acf_fields)
         for name, entries in detail.items():
             show = pretty if name == "meta" else (lambda v: v)
             for e in entries:

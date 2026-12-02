@@ -1,6 +1,8 @@
 import hashlib
+import json
 from dataclasses import dataclass
 from itertools import groupby
+from pathlib import Path
 
 import phpserialize
 
@@ -140,30 +142,59 @@ def list_posts(staging, live, rewrite):
     return out
 
 
-def _acf_field_post(dump, post_id, meta_key):
-    if "postmeta" not in dump.tables or "posts" not in dump.tables:
+def _walk_acf(fields, out):
+    for f in fields if isinstance(fields, list) else []:
+        if not isinstance(f, dict) or not f.get("key"):
+            continue
+        out.setdefault(f["key"], {"label": f.get("label") or f.get("name"), "type": f.get("type")})
+        _walk_acf(f.get("sub_fields"), out)
+        layouts = f.get("layouts") or []
+        for layout in layouts.values() if isinstance(layouts, dict) else layouts:
+            if isinstance(layout, dict):
+                _walk_acf(layout.get("sub_fields"), out)
+
+
+def load_acf_json(*theme_dirs):
+    """Field key -> {"label", "type"} from each theme's acf-json folder; earlier folders win."""
+    out = {}
+    for d in theme_dirs:
+        for path in sorted(Path(d, "acf-json").glob("*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                _walk_acf(data.get("fields"), out)
+    return out
+
+
+def _acf_field(dump, post_id, meta_key, acf_fields=None):
+    """{"label", "type"} of the ACF field behind meta_key: its acf-field post, else its acf-json definition."""
+    if "postmeta" not in dump.tables:
         return None
     ref = dump.find("postmeta", {"post_id": post_id, "meta_key": "_" + meta_key})
     if not ref:
         return None
-    found = dump.find("posts", {"post_name": ref[0]["meta_value"], "post_type": "acf-field"})
-    return found[0] if found else None
-
-
-def acf_label(dump, post_id, meta_key):
-    field = _acf_field_post(dump, post_id, meta_key)
-    return "%s (%s)" % (field["post_title"], meta_key) if field else meta_key
-
-
-def acf_field_type(dump, post_id, meta_key):
-    field = _acf_field_post(dump, post_id, meta_key)
-    if not field:
-        return None
+    key = ref[0]["meta_value"]
+    found = dump.find("posts", {"post_name": key, "post_type": "acf-field"}) if "posts" in dump.tables else []
+    if not found:
+        return (acf_fields or {}).get(key)
     try:
-        data = phpserialize.loads((field["post_content"] or "").encode("utf-8"), decode_strings=True)
-        return data["type"]
+        data = phpserialize.loads((found[0]["post_content"] or "").encode("utf-8"), decode_strings=True)
+        ftype = data["type"]
     except Exception:
-        return None
+        ftype = None
+    return {"label": found[0]["post_title"], "type": ftype}
+
+
+def acf_label(dump, post_id, meta_key, acf_fields=None):
+    field = _acf_field(dump, post_id, meta_key, acf_fields)
+    return "%s (%s)" % (field["label"], meta_key) if field else meta_key
+
+
+def acf_field_type(dump, post_id, meta_key, acf_fields=None):
+    field = _acf_field(dump, post_id, meta_key, acf_fields)
+    return field["type"] if field else None
 
 
 def _diff(label, s, l, out):
@@ -171,7 +202,7 @@ def _diff(label, s, l, out):
         out.append({"label": label, "staging": s, "live": l})
 
 
-def post_detail(staging, live, post_id, side_type, rewrite):
+def post_detail(staging, live, post_id, side_type, rewrite, acf_fields=None):
     s = _posts_one(staging, post_id)
     l = _posts_one(live, post_id, rewrite)
     if s and l and s["post_type"] != l["post_type"]:
@@ -193,7 +224,7 @@ def post_detail(staging, live, post_id, side_type, rewrite):
         sv, lv = s_meta.get(key), l_meta.get(key)
         if sv == lv:
             continue
-        label = acf_label(live if key not in s_meta else staging, post_id, key[0])
+        label = acf_label(live if key not in s_meta else staging, post_id, key[0], acf_fields)
         _diff(label + (" #%d" % key[1] if key[1] else ""), sv, lv, meta)
 
     s_terms = _post_terms(staging, post_id) if s else {}
