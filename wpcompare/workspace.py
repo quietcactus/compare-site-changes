@@ -4,6 +4,13 @@ import sqlite3
 from wpcompare.sqldump import iter_dump
 
 BATCH = 1000
+LOOKUP_COLUMNS = {
+    "postmeta": ["post_id"],
+    "term_relationships": ["object_id"],
+    "usermeta": ["user_id"],
+    "termmeta": ["term_id"],
+    "posts": ["post_type"],
+}
 
 
 def _q(name):
@@ -24,6 +31,14 @@ class Dump:
         if os.path.exists(db_path):
             os.remove(db_path)
         conn = sqlite3.connect(db_path)
+        try:
+            return cls._load(sql_path, conn)
+        except BaseException:
+            conn.close()
+            raise
+
+    @classmethod
+    def _load(cls, sql_path, conn):
         conn.row_factory = sqlite3.Row
         tables = {}
         pending = {}
@@ -50,11 +65,16 @@ class Dump:
         for name in list(pending):
             flush(name)
 
-        prefix = ""
-        for name, t in tables.items():
-            if name.endswith("options") and "option_name" in t.columns:
-                prefix = name[: -len("options")]
-                break
+        candidates = [
+            name[: -len("options")]
+            for name, t in tables.items()
+            if name.endswith("options") and "option_name" in t.columns
+        ]
+        with_siteurl = [
+            p for p in candidates
+            if conn.execute("SELECT 1 FROM %s WHERE option_name = 'siteurl'" % _q(p + "options")).fetchone()
+        ]
+        prefix = min(with_siteurl or candidates, key=len, default="")
         by_base = {}
         for name, t in tables.items():
             base = name[len(prefix):] if name.startswith(prefix) else name
@@ -62,6 +82,9 @@ class Dump:
             if t.pk:
                 conn.execute("CREATE INDEX %s ON %s (%s)" % (_q("pk_" + base), _q(base), ", ".join(_q(c) for c in t.pk)))
             by_base[base] = t
+            for col in LOOKUP_COLUMNS.get(base, ()):
+                if col in t.columns and [col] != t.pk:
+                    conn.execute("CREATE INDEX %s ON %s (%s)" % (_q("ix_%s_%s" % (base, col)), _q(base), _q(col)))
         conn.commit()
         d = cls(sql_path, conn, by_base, prefix, None)
         if "options" in by_base:
@@ -69,6 +92,15 @@ class Dump:
             if r and r[0]["option_value"]:
                 d.siteurl = r[0]["option_value"].rstrip("/")
         return d
+
+    def close(self):
+        self.conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     def full_name(self, base):
         return self.prefix + base
