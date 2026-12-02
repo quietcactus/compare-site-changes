@@ -43,6 +43,10 @@ class IdAllocator:
                 free = _one(self.staging, "posts", {"ID": pid}) is None
                 self.posts[pid] = pid if free else self.next("posts", "ID")
 
+    def unbrought_reserved(self):
+        """Live IDs reserved but never inserted; references to them would dangle."""
+        return [pid for pid in self.posts if pid not in self.inserted]
+
     def next(self, base, col):
         key = (base, col)
         if key not in self.last:
@@ -263,6 +267,8 @@ def plan_bring(staging, live, post_id, rewrite, alloc):
 def plan_use_live(staging, live, post_id, rewrite, alloc):
     if not _on_staging(staging, _one(live, "posts", {"ID": post_id})):
         raise ValueError("post %s is not the same post type on both sides, use plan_bring" % post_id)
+    if post_id in alloc.inserted:
+        return [], ["post %s: already planned in this run, use live skipped" % post_id]
     deletes = [Op("delete", "posts", {"ID": post_id})]
     for base, col in (("postmeta", "post_id"), ("term_relationships", "object_id")):
         if base in staging.tables:

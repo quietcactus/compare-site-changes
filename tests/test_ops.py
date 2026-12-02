@@ -220,3 +220,24 @@ def test_author_mapped_through_inserted_user(dumps, rw):
     ops, notes, _ = plan_bring(staging, live, "20", rw, alloc)
     assert _inserts(ops, "posts")[0]["post_author"] == "2"
     assert not any("bob" in n for n in notes)
+
+
+def test_use_live_twice_emits_ops_once(dumps, rw):
+    alloc = IdAllocator(*dumps)
+    plan_use_live(*dumps, "10", rw, alloc)
+    ops, notes = plan_use_live(*dumps, "10", rw, alloc)
+    assert ops == [] and any("already" in n for n in notes)
+
+
+def test_use_live_after_bring_emits_no_delete(dumps, rw):
+    alloc = IdAllocator(*dumps)
+    plan_bring(*dumps, "10", rw, alloc)
+    ops, notes = plan_use_live(*dumps, "10", rw, alloc)
+    assert ops == [] and any("already" in n for n in notes)
+
+
+def test_unbrought_reserved(dumps, rw):
+    alloc = IdAllocator(*dumps)
+    alloc.reserve_posts(["20", "30"])
+    plan_bring(*dumps, "20", rw, alloc)
+    assert alloc.unbrought_reserved() == ["30"]

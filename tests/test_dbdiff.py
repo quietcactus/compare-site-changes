@@ -111,3 +111,9 @@ def test_live_prefix_normalized_in_usermeta(dumps, rw):
     rows = diff_table(*dumps, "usermeta", rw)
     assert [(r.key, r.status) for r in rows] == [(("bob", "wp_capabilities", "0"), "live_only")]
     assert rows[0].live["meta_key"] == "wp_capabilities"
+
+
+def test_plugin_option_with_live_prefix_not_renamed(tmp_path, rw):
+    row = "INSERT INTO `%soptions` VALUES (2,'wp_mail_smtp','x');\n"
+    with _mini(tmp_path, "s", "wpstg0_", row % "wpstg0_") as s, _mini(tmp_path, "l", "wp_", row % "wp_") as l:
+        assert diff_table(s, l, "options", rw) == []
