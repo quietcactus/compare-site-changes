@@ -108,7 +108,7 @@ def create_app(port, token, workdir):
         if request.host not in hosts:
             abort(403)
         if request.path.startswith("/api/") and not secrets.compare_digest(
-                request.headers.get("X-WPC-Token", ""), token):
+                request.headers.get("X-WPC-Token", "").encode("utf-8"), token.encode("utf-8")):
             abort(403)
 
     @app.errorhandler(ValueError)
@@ -263,4 +263,5 @@ def main():
     print("wp-site-compare running at %s (close this window to quit)" % url)
     threading.Timer(0.5, webbrowser.open, (url,)).start()
     # threaded=False keeps each Tk file dialog on the request thread, one at a time
-    app.run(host="127.0.0.1", port=port, threaded=False)
+    # pinned so FLASK_DEBUG or a .env file can never turn on the Werkzeug debugger
+    app.run(host="127.0.0.1", port=port, threaded=False, debug=False, load_dotenv=False, use_reloader=False)

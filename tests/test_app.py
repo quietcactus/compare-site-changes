@@ -106,3 +106,20 @@ def test_tables_files_and_select(client):
     assert "<table" in client.get("/api/files/diff", query_string={"path": changed["path"]}).json["html"]
     assert client.get("/api/files/diff", query_string={"path": "../../secret.txt"}).status_code == 404
     assert client.post("/api/select", json={"key": "nope", "choice": "live"}).status_code == 400
+
+
+def test_non_ascii_token_forbidden(client):
+    assert client.get("/api/posts", headers={"X-WPC-Token": "t\u00e9st"}).status_code == 403
+
+
+def test_browse_bad_kind(client):
+    assert client.post("/api/browse", json={"kind": "exe"}).status_code == 400
+
+
+def test_output_into_non_empty_dir(client, tmp_path):
+    client.post("/api/compare", json=FIXTURE_PATHS)
+    for k in client.post("/api/output", json={"out_dir": str(tmp_path)}).json["undecided"]:
+        client.post("/api/select", json={"key": k, "choice": "staging"})
+    (tmp_path / "keep.txt").write_text("x", encoding="utf-8")
+    r = client.post("/api/output", json={"out_dir": str(tmp_path)})
+    assert r.status_code == 400 and "not empty" in r.json["error"]

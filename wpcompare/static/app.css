@@ -417,8 +417,25 @@ table.diff {
   font: 12px/1.6 ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
 }
 
+table.diff colgroup,
+table.diff thead,
+table.diff tbody {
+  border: 0;
+}
+
+table.diff colgroup:nth-of-type(3n+1) {
+  width: 0;
+}
+
+table.diff colgroup:nth-of-type(3n+2) {
+  width: 3.5em;
+}
+
 table.diff .diff_next {
-  display: none;
+  padding: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-size: 0;
 }
 
 table.diff th.diff_header {
@@ -429,20 +446,18 @@ table.diff th.diff_header {
   text-align: left;
 }
 
-table.diff td.diff_header {
-  width: 3.5em;
-  padding: 0 8px;
-  background: var(--bg);
-  color: var(--muted);
-  text-align: right;
-  vertical-align: top;
-}
-
 table.diff td {
   padding: 1px 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   vertical-align: top;
+}
+
+table.diff td.diff_header {
+  padding: 1px 8px 1px 0;
+  background: var(--bg);
+  color: var(--muted);
+  text-align: right;
 }
 
 table.diff td:nth-child(3) {

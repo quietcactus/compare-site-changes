@@ -98,6 +98,9 @@ function choiceButtons(kind, item) {
         setStatus(r.data.error || "Could not save the choice.", true);
         return;
       }
+      if ($("status").classList.contains("is-error")) {
+        setStatus("");
+      }
       item.choice = choice;
       buttons.forEach((other, j) => other.setAttribute("aria-pressed", String(j === i)));
       setUndecided(r.data.undecided);
