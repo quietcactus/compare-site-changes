@@ -1,10 +1,11 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import FIX
-from wpcompare.app import create_app
+from wpcompare.app import clean_stale, create_app
 
 PORT = 5123
 TOKEN = "test-token"
@@ -123,3 +124,16 @@ def test_output_into_non_empty_dir(client, tmp_path):
     (tmp_path / "keep.txt").write_text("x", encoding="utf-8")
     r = client.post("/api/output", json={"out_dir": str(tmp_path)})
     assert r.status_code == 400 and "not empty" in r.json["error"]
+
+
+def test_clean_stale_removes_only_old_wpcompare_dirs(tmp_path):
+    old, new, other = tmp_path / "wpcompare-old", tmp_path / "wpcompare-new", tmp_path / "other-old"
+    for d in (old, new, other):
+        d.mkdir()
+        (d / "x.sqlite").write_text("data")
+    now = 10 * 86400
+    for d, mtime in ((old, now - 2 * 86400), (new, now - 3600), (other, now - 2 * 86400)):
+        os.utime(d, (mtime, mtime))
+    clean_stale(str(tmp_path), now=now)
+    assert not old.exists()
+    assert new.exists() and other.exists()

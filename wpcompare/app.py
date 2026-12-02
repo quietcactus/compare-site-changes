@@ -7,6 +7,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -249,7 +250,20 @@ def _free_port():
         return s.getsockname()[1]
 
 
+def clean_stale(temp_root=None, max_age=86400, now=None):
+    # closing the console window skips atexit, so old session dirs hold leftover SQLite copies
+    root = temp_root or tempfile.gettempdir()
+    cutoff = (time.time() if now is None else now) - max_age
+    for path in Path(root).glob("wpcompare-*"):
+        try:
+            if path.is_dir() and path.stat().st_mtime < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def main():
+    clean_stale()
     port = _free_port()
     workdir = tempfile.mkdtemp(prefix="wpcompare-")
     app = create_app(port, secrets.token_urlsafe(32), workdir)
@@ -261,7 +275,8 @@ def main():
     atexit.register(cleanup)
     url = "http://127.0.0.1:%d/" % port
     print("wp-site-compare running at %s (close this window to quit)" % url)
-    threading.Timer(0.5, webbrowser.open, (url,)).start()
+    if not os.environ.get("WPC_NO_BROWSER"):
+        threading.Timer(0.5, webbrowser.open, (url,)).start()
     # threaded=False keeps each Tk file dialog on the request thread, one at a time
     # pinned so FLASK_DEBUG or a .env file can never turn on the Werkzeug debugger
     app.run(host="127.0.0.1", port=port, threaded=False, debug=False, load_dotenv=False, use_reloader=False)
