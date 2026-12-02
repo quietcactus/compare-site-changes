@@ -3,16 +3,23 @@ import re
 
 import phpserialize
 
-SERIALIZED = re.compile(r"^(a|O|s|i|b|d|N):")
+SERIALIZED = re.compile(r"^[aOsCEibdRr]:")
+
+
+def _is_serialized(value):
+    value = value.strip()
+    if value == "N;":
+        return True
+    return bool(SERIALIZED.match(value)) and value[-1] in ";}"
 
 
 def _forms(old, new):
-    return ((old, new), (old.replace("/", "\/"), new.replace("/", "\/")))
+    return ((old, new), (old.replace("/", "\\/"), new.replace("/", "\\/")))
 
 
 def _plain(value, old, new):
     for o, n in _forms(old, new):
-        value = value.replace(o, n)
+        value = re.sub(re.escape(o) + r"(?![A-Za-z0-9.\-])", lambda _: n, value)
     return value
 
 
@@ -48,7 +55,7 @@ def replace_url(value, old, new):
     """
     if value is None or not any(o in value for o, _ in _forms(old, new)):
         return value, True
-    if not SERIALIZED.match(value):
+    if not _is_serialized(value):
         return _plain(value, old, new), True
     try:
         data = phpserialize.loads(
@@ -56,6 +63,9 @@ def replace_url(value, old, new):
             decode_strings=False,
             object_hook=phpserialize.phpobject,
         )
+        raw = value.encode("utf-8", "surrogateescape")
+        if phpserialize.dumps(data) != raw:
+            return value, False
         data, changed, ok = _walk(data, old, new)
         if not ok:
             return value, False
@@ -92,7 +102,7 @@ def _to_text(node):
 def pretty(value):
     if value is None:
         return ""
-    if not SERIALIZED.match(value):
+    if not _is_serialized(value):
         return value
     try:
         data = phpserialize.loads(

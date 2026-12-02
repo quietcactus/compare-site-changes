@@ -17,8 +17,8 @@ def test_serialized_multibyte_lengths():
 
 
 def test_json_escaped():
-    out, _ = replace_url('{"u":"https:\/\/example.test\/x"}', OLD, NEW)
-    assert out == '{"u":"https:\/\/s.example.test\/x"}'
+    out, _ = replace_url('{"u":"https:\\/\\/example.test\\/x"}', OLD, NEW)
+    assert out == '{"u":"https:\\/\\/s.example.test\\/x"}'
 
 
 def test_corrupt_serialized_untouched():
@@ -68,3 +68,40 @@ def test_pretty():
     assert pretty("plain") == "plain"
     assert pretty(None) == ""
     assert pretty("a:1:{broken") == "a:1:{broken"
+
+
+def test_custom_serialized_object_untouched():
+    v = 'C:11:"ArrayObject":28:{s:20:"https://example.test";}'
+    assert replace_url(v, OLD, NEW) == (v, False)
+
+
+def test_trailing_garbage_refused():
+    v = 'a:1:{i:0;s:20:"https://example.test";}GARBAGE;'
+    assert replace_url(v, OLD, NEW) == (v, False)
+
+
+def test_float_drift_refused():
+    for f in ("d:INF;", "d:1;", "d:1.0E+25;"):
+        v = 'a:2:{i:0;%s i:1;s:20:"https://example.test";}' % f
+        v = v.replace("; i:1", ";i:1")
+        assert replace_url(v, OLD, NEW) == (v, False), f
+
+
+def test_plain_text_looking_like_serialized():
+    v = "a: see https://example.test for details"
+    assert replace_url(v, OLD, NEW) == ("a: see https://s.example.test for details", True)
+    inner = "s: see https://example.test now"
+    ser = 'a:1:{i:0;s:%d:"%s";}' % (len(inner), inner)
+    out, ok = replace_url(ser, OLD, NEW)
+    assert ok and "https://s.example.test now" in out
+
+
+def test_prefix_collision():
+    v = "https://example.test.au https://example.test:8080/x https://example.test/ https://example.test"
+    out, ok = replace_url(v, OLD, NEW)
+    assert ok and out == "https://example.test.au https://s.example.test:8080/x https://s.example.test/ https://s.example.test"
+
+
+def test_reference_refused():
+    v = 'a:2:{i:0;s:20:"https://example.test";i:1;R:2;}'
+    assert replace_url(v, OLD, NEW) == (v, False)
