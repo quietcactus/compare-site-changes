@@ -13,6 +13,7 @@ const state = {
   tables: [],
   files: [],
   noise: {posts: false, tables: false, files: false},
+  collapsed: new Set(),
   active: null
 };
 
@@ -95,6 +96,7 @@ function choiceButtons(kind, item) {
     b.type = "button";
     b.setAttribute("aria-pressed", String(item.choice === choice));
     b.addEventListener("click", async () => {
+      const wasUndecided = item.choice === null;
       const r = await api("/api/select", {key: item.key, choice: choice});
       if (!r.ok) {
         setStatus(r.data.error || "Could not save the choice.", true);
@@ -106,6 +108,11 @@ function choiceButtons(kind, item) {
       item.choice = choice;
       buttons.forEach((other, j) => other.setAttribute("aria-pressed", String(j === i)));
       setUndecided(r.data.undecided);
+      const next = kind === "post" && wasUndecided ? nextUndecidedPost(item) : null;
+      if (next) {
+        showPost(next);
+        return;
+      }
       renderList();
     });
     return b;
@@ -158,8 +165,15 @@ function postTitle(p) {
   return p.title || "(no title)";
 }
 
+function nextUndecidedPost(current) {
+  const posts = tabOrder("posts");
+  const i = posts.indexOf(current);
+  return posts.slice(i + 1).concat(posts.slice(0, i)).find((p) => p.selectable && p.choice === null);
+}
+
 async function showPost(p) {
   state.active = p.key;
+  state.collapsed.delete(p.post_type);
   renderList();
   const d = clearDetail();
   const badges = [badge(p.state), p.noise ? badge("noise") : null, el("span", "muted", p.status)];
@@ -263,12 +277,26 @@ function listItem(title, sub, badges, active, onClick) {
   return b;
 }
 
-function group(list, title, items) {
+function group(list, title, items, collapsible) {
   const head = el("h3", "group-title");
-  head.appendChild(el("span", null, title));
+  const collapsed = collapsible && state.collapsed.has(title);
+  const label = el(collapsible ? "button" : "span", collapsible ? "group-toggle" : null, title);
+  if (collapsible) {
+    label.type = "button";
+    label.setAttribute("aria-expanded", String(!collapsed));
+    label.addEventListener("click", () => {
+      if (!state.collapsed.delete(title)) {
+        state.collapsed.add(title);
+      }
+      renderList();
+    });
+  }
+  head.appendChild(label);
   head.appendChild(el("span", "group-count", String(items.length)));
   list.appendChild(head);
-  items.forEach((item) => list.appendChild(item));
+  if (!collapsed) {
+    items.forEach((item) => list.appendChild(item));
+  }
 }
 
 function groupBy(items, keyFn) {
@@ -283,40 +311,88 @@ function groupBy(items, keyFn) {
   return out;
 }
 
+const TABS = {
+  posts: {
+    key: (p) => p.key,
+    show: (p) => showPost(p),
+    row: (p) => listItem(postTitle(p), "#" + p.id, [badge(p.state), p.noise ? badge("noise") : null, choiceBadge(p)],
+      state.active === p.key, () => showPost(p))
+  },
+  tables: {
+    key: (t) => "table:" + t.table,
+    show: (t) => showTable(t),
+    row: (t) => listItem(t.table, rowCountText(t), [], state.active === "table:" + t.table, () => showTable(t))
+  },
+  files: {
+    key: (f) => f.key,
+    show: (f) => showFile(f),
+    row: (f) => listItem(f.path.slice(f.path.lastIndexOf("/") + 1), null, [badge(f.status), choiceBadge(f)],
+      state.active === f.key, () => showFile(f))
+  }
+};
+
+// Visible items of a tab, grouped in list order.
+function tabGroups(tab) {
+  const showNoise = state.noise[tab];
+  if (tab === "posts") {
+    return groupBy(state.posts.filter((p) => showNoise || !p.noise), (p) => p.post_type);
+  }
+  if (tab === "tables") {
+    const tables = state.tables.filter((t) => showNoise || t.changed + t.live_only + t.staging_only > t.noise);
+    return new Map(tables.length ? [["Tables", tables]] : []);
+  }
+  return groupBy(state.files.filter((f) => showNoise || !f.whitespace_only),
+    (f) => (f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "(theme root)"));
+}
+
+function tabOrder(tab) {
+  return [...tabGroups(tab).values()].flat();
+}
+
+function activeIndex() {
+  const keyOf = TABS[state.tab].key;
+  return tabOrder(state.tab).findIndex((x) => keyOf(x) === state.active);
+}
+
+function step(dir) {
+  const items = tabOrder(state.tab);
+  const i = activeIndex();
+  const next = items[i === -1 ? (dir > 0 ? 0 : items.length - 1) : i + dir];
+  if (next) {
+    TABS[state.tab].show(next);
+  }
+}
+
+function updateNav() {
+  const total = state.compared ? tabOrder(state.tab).length : 0;
+  const i = activeIndex();
+  $("nav-pos").textContent = total ? (i === -1 ? "-" : i + 1) + " / " + total : "";
+  $("nav-prev").disabled = !total || i === 0;
+  $("nav-next").disabled = !total || i === total - 1;
+}
+
 function renderList() {
   const list = $("list");
   const top = list.scrollTop;
   list.replaceChildren();
   $("show-noise").checked = state.noise[state.tab];
+  updateNav();
   if (!state.compared) {
     list.appendChild(el("p", "empty", "Nothing compared yet."));
     return;
   }
-  const showNoise = state.noise[state.tab];
-  if (state.tab === "posts") {
-    const posts = state.posts.filter((p) => showNoise || !p.noise);
-    groupBy(posts, (p) => p.post_type).forEach((items, type) => {
-      group(list, type, items.map((p) => listItem(
-        postTitle(p), "#" + p.id, [badge(p.state), p.noise ? badge("noise") : null, choiceBadge(p)],
-        state.active === p.key, () => showPost(p))));
-    });
-  } else if (state.tab === "tables") {
-    const tables = state.tables.filter((t) => showNoise || t.changed + t.live_only + t.staging_only > t.noise);
-    group(list, "Tables", tables.map((t) => listItem(
-      t.table, rowCountText(t), [], state.active === "table:" + t.table, () => showTable(t))));
-  } else {
-    const files = state.files.filter((f) => showNoise || !f.whitespace_only);
-    groupBy(files, (f) => (f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "(theme root)"))
-      .forEach((items, dir) => {
-        group(list, dir, items.map((f) => listItem(
-          f.path.slice(f.path.lastIndexOf("/") + 1), null, [badge(f.status), choiceBadge(f)],
-          state.active === f.key, () => showFile(f))));
-      });
-  }
+  const tab = TABS[state.tab];
+  tabGroups(state.tab).forEach((items, title) => {
+    group(list, title, items.map(tab.row), state.tab === "posts");
+  });
   if (!list.children.length) {
-    list.appendChild(el("p", "empty", showNoise ? "No differences." : "No differences. Noise is hidden."));
+    list.appendChild(el("p", "empty", state.noise[state.tab] ? "No differences." : "No differences. Noise is hidden."));
   }
   list.scrollTop = top;
+  const active = list.querySelector(".list-item.is-active");
+  if (active) {
+    active.scrollIntoView({block: "nearest"});
+  }
 }
 
 async function loadAll() {
@@ -425,6 +501,9 @@ document.querySelectorAll("[data-tab]").forEach((t) => {
     renderList();
   });
 });
+
+$("nav-prev").addEventListener("click", () => step(-1));
+$("nav-next").addEventListener("click", () => step(1));
 
 $("show-noise").addEventListener("change", (e) => {
   state.noise[state.tab] = e.target.checked;

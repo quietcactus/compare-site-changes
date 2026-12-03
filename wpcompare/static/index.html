@@ -72,8 +72,8 @@
     <aside class="side">
       <nav class="tabs" role="tablist">
         <button type="button" class="tab is-active" data-tab="posts" role="tab">Posts</button>
-        <button type="button" class="tab" data-tab="tables" role="tab">Tables</button>
         <button type="button" class="tab" data-tab="files" role="tab">Files</button>
+        <button type="button" class="tab" data-tab="tables" role="tab">Tables</button>
       </nav>
       <label class="noise-toggle">
         <input id="show-noise" type="checkbox">
@@ -81,8 +81,15 @@
       </label>
       <div id="list" class="list"></div>
     </aside>
-    <section id="detail" class="detail">
-      <p class="empty">Pick the staging and live folders and dumps, then press Compare.</p>
+    <section class="detail-pane">
+      <div class="detail-nav">
+        <button type="button" id="nav-prev" class="btn btn-nav" aria-label="Previous item" disabled>&#8592; Prev</button>
+        <span id="nav-pos" class="nav-pos"></span>
+        <button type="button" id="nav-next" class="btn btn-nav" aria-label="Next item" disabled>Next &#8594;</button>
+      </div>
+      <div id="detail" class="detail">
+        <p class="empty">Pick the staging and live folders and dumps, then press Compare.</p>
+      </div>
     </section>
   </main>
   <script src="/static/app.js" defer></script>
