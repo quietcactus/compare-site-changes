@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="wpc-token" content="{{TOKEN}}">
+  <title>wp-site-compare</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top-bar">
+    <div class="input-grid">
+      <label class="field">
+        <span>Staging theme folder</span>
+        <span class="field-row">
+          <input id="staging-theme" type="text" spellcheck="false">
+          <button type="button" class="btn" data-browse="staging-theme" data-kind="folder">Browse</button>
+        </span>
+      </label>
+      <label class="field">
+        <span>Live theme folder</span>
+        <span class="field-row">
+          <input id="live-theme" type="text" spellcheck="false">
+          <button type="button" class="btn" data-browse="live-theme" data-kind="folder">Browse</button>
+        </span>
+      </label>
+      <label class="field">
+        <span>Staging .sql dump</span>
+        <span class="field-row">
+          <input id="staging-sql" type="text" spellcheck="false">
+          <button type="button" class="btn" data-browse="staging-sql" data-kind="sql">Browse</button>
+        </span>
+      </label>
+      <label class="field">
+        <span>Live .sql dump</span>
+        <span class="field-row">
+          <input id="live-sql" type="text" spellcheck="false">
+          <button type="button" class="btn" data-browse="live-sql" data-kind="sql">Browse</button>
+        </span>
+      </label>
+      <label class="field">
+        <span>Staging URL (optional, read from the dump)</span>
+        <input id="staging-url" type="text" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Live URL (optional, read from the dump)</span>
+        <input id="live-url" type="text" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Staging table prefix (optional, detected)</span>
+        <input id="staging-prefix" type="text" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Live table prefix (optional, detected)</span>
+        <input id="live-prefix" type="text" spellcheck="false">
+      </label>
+    </div>
+    <div class="action-row">
+      <button type="button" id="compare" class="btn btn-primary">Compare</button>
+      <span class="field-row reopen">
+        <input id="reopen-path" type="text" spellcheck="false" placeholder="Path to a saved selections.json">
+        <button type="button" id="reopen" class="btn">Reopen</button>
+      </span>
+      <span id="status" class="status" role="status"></span>
+      <span class="spacer"></span>
+      <span id="undecided-count" class="undecided-count"></span>
+      <input id="out-dir" class="out-dir" type="text" spellcheck="false" placeholder="Output folder (default: output/&lt;timestamp&gt;)">
+      <button type="button" id="write-output" class="btn btn-primary" disabled>Write output</button>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="side">
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab is-active" data-tab="posts" role="tab">Posts</button>
+        <button type="button" class="tab" data-tab="files" role="tab">Files</button>
+        <button type="button" class="tab" data-tab="tables" role="tab">Tables</button>
+      </nav>
+      <label class="noise-toggle">
+        <input id="show-noise" type="checkbox">
+        <span>Show noise</span>
+      </label>
+      <div id="list" class="list"></div>
+    </aside>
+    <section class="detail-pane">
+      <div class="detail-nav">
+        <button type="button" id="nav-prev" class="btn btn-nav" aria-label="Previous item" disabled>&#8592; Prev</button>
+        <span id="nav-pos" class="nav-pos"></span>
+        <button type="button" id="nav-next" class="btn btn-nav" aria-label="Next item" disabled>Next &#8594;</button>
+      </div>
+      <div id="detail" class="detail">
+        <p class="empty">Pick the staging and live folders and dumps, then press Compare.</p>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

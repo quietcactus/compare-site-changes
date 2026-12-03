@@ -1,0 +1,4 @@
+flask
+phpserialize
+pytest
+pyinstaller
